@@ -288,7 +288,7 @@ jobs:
 
           Phoenix Stage 1+2 stack build for camellia (Redmi Note 10 5G), r3. This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback if it fails to boot: the Stage 0 zip (AnyKernel3-camellia-PhoenixStage0.zip, run 48263679987).
 
-          **r3 fix (this build):** the r2 build (7f7bdb9d) booted on the phone with SUSFS working, but the FinaSU manager showed Unsupported and root grants did not work. Cause: FinaSU registers its setresuid dispatcher hook only `#ifndef CONFIG_KSU_SUSFS`, expecting the SUSFS kernel patch to call `ksu_handle_setresuid()` — the camellia SUSFS patch has no such call site, so the manager process never received its `[ksu_driver]` fd. r3 changes both guards (register + unregister, `kernel/hook/syscall_hook_manager.c`) to `#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE`, so the tracepoint backend registers the setresuid hook with SUSFS on and the manager fd installs at app specialization. Nothing else changed.
+          **r3 fix (this build):** the r2 build (7f7bdb9d) booted on the phone with SUSFS working, but the FinaSU manager showed Unsupported and root grants did not work. Cause: FinaSU registers its setresuid dispatcher hook only \`#ifndef CONFIG_KSU_SUSFS\`, expecting the SUSFS kernel patch to call \`ksu_handle_setresuid()\` — the camellia SUSFS patch has no such call site, so the manager process never received its \`[ksu_driver]\` fd. r3 changes both guards (register + unregister, \`kernel/hook/syscall_hook_manager.c\`) to \`#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE\`, so the tracepoint backend registers the setresuid hook with SUSFS on and the manager fd installs at app specialization. Nothing else changed.
 
           - Zip: \`$ZIP_NAME\`
           - SHA-256: \`$ZIP_SHA256\`
@@ -317,7 +317,7 @@ jobs:
           ### Phone test (pending — this build is not phone-tested yet)
 
           - [ ] Back up current boot image; verify zip SHA-256; flash; boots to Android
-          - [ ] Pass 2 focus (r3 fix): FinaSU manager (v1.5.0, 33174) shows Working (not Unsupported); root grant prompt works; su shell works; dmesg shows `registered syscall hook for nr=147` and `ksu fd installed` for the manager pid
+          - [ ] Pass 2 focus (r3 fix): FinaSU manager (v1.5.0, 33174) shows Working (not Unsupported); root grant prompt works; su shell works; dmesg shows \`registered syscall hook for nr=147\` and \`ksu fd installed\` for the manager pid
           - [ ] Module install + reboot; module active
           - [ ] SUSFS: sus_path hide, sus_kstat spoof, uname spoof (apps), /proc/cmdline spoof, kallsyms symbol hiding
           - [ ] SELinux hide: registration in dmesg, no avc denials storm, enforcing still on
