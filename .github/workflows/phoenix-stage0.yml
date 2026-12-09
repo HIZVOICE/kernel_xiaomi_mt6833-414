@@ -166,7 +166,10 @@ jobs:
             KCFLAGS="-Wno-error=default-const-init-var-unsafe" \
             Image.gz dtbs 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
           ls -lh out/arch/arm64/boot/Image.gz
-          ls out/arch/arm64/boot/dts/mediatek/*.dtb | head -5
+          # Informational only: on this MediaTek 4.14 tree the dtbs
+          # target does not leave .dtb files under dts/mediatek/ (run
+          # 48259337166 built and linked fine, then failed on this ls).
+          find out/arch/arm64/boot -name '*.dtb' | head -5 || true
 
       - name: 6. VERIFY (post-build) — gate, stops the job before packaging on any failure
         run: |
