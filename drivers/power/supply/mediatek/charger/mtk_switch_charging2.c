@@ -324,6 +324,17 @@ done:
 	if ((val.intval > 0) && (pdata->input_current_limit > val.intval * 1000))
 		pdata->input_current_limit = val.intval * 1000;
 	/* BSP.Charge - 2020.11.06 - Add node to limit current end */
+
+	/*
+	 * Stage 5 fast charge: final driver-side clamp on the battery
+	 * charge current, applied after the done: label so it also
+	 * covers the early-goto paths (force current, usb_unlimited,
+	 * water, META, ATM) that skip the JEITA clamp above, plus the
+	 * Type-C 3 A path. min() only: every stricter limit selected
+	 * earlier (JEITA cold bands, thermal, AICL, sc) still wins.
+	 */
+	if (pdata->charging_current_limit > s5_charge_cc_cap_ua(info))
+		pdata->charging_current_limit = s5_charge_cc_cap_ua(info);
 	chr_err("force:%d thermal:%d,%d pe4:%d,%d,%d setting:%d %d sc:%d,%d,%d type:%d usb_unlimited:%d usbif:%d usbsm:%d aicl:%d atm:%d\n",
 		_uA_to_mA(pdata->force_charging_current),
 		_uA_to_mA(pdata->thermal_input_current_limit),
@@ -626,6 +637,10 @@ static int select_pe40_charging_current_limit(struct charger_manager *info)
 	if (ret != -ENOTSUPP && pdata->input_current_limit < aicr1_min)
 		pdata->input_current_limit = 0;
 
+	/* Stage 5: same driver-side cc cap as the switch-charging path. */
+	if (pdata->charging_current_limit > s5_charge_cc_cap_ua(info))
+		pdata->charging_current_limit = s5_charge_cc_cap_ua(info);
+
 	chr_err("force:%d thermal:%d,%d setting:%d %d sc:%d %d %d type:%d usb_unlimited:%d usbif:%d usbsm:%d aicl:%d atm:%d\n",
 		_uA_to_mA(pdata->force_charging_current),
 		_uA_to_mA(pdata->thermal_input_current_limit),
@@ -769,6 +784,10 @@ static int select_pdc_charging_current_limit(struct charger_manager *info)
 	ret = charger_dev_get_min_input_current(info->chg1_dev, &aicr1_min);
 	if (ret != -ENOTSUPP && pdata->input_current_limit < aicr1_min)
 		pdata->input_current_limit = 0;
+
+	/* Stage 5: same driver-side cc cap as the switch-charging path. */
+	if (pdata->charging_current_limit > s5_charge_cc_cap_ua(info))
+		pdata->charging_current_limit = s5_charge_cc_cap_ua(info);
 
 	chr_err("force:%d thermal:%d,%d setting:%d %d sc:%d %d %d type:%d usb_unlimited:%d usbif:%d usbsm:%d aicl:%d atm:%d\n",
 		_uA_to_mA(pdata->force_charging_current),

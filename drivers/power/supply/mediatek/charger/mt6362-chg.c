@@ -240,7 +240,7 @@ struct mt6362_chg_platform_data {
 };
 
 static const struct mt6362_chg_platform_data def_platform_data = {
-	.ichg = 2000000,		/* uA */
+	.ichg = 2500000,		/* uA */
 	.aicr = 500000,			/* uA */
 	.mivr = 4400000,		/* uV */
 	.cv = 4350000,			/* uA */
@@ -502,6 +502,14 @@ static int __mt6362_set_ichg(struct mt6362_chg_data *data, u32 uA)
 	/* mapping datasheet define */
 	if (uA < 300000)
 		return -EINVAL;
+	/*
+	 * Stage 5 fast charge: hard ceiling at the pack step. The
+	 * temperature-dependent cap (2000000 uA at >= 45 C) is enforced
+	 * by the charger manager (s5_charge_cc_cap_ua); this clamp is
+	 * the last line so no caller can program ICHG above 2500000 uA.
+	 */
+	if (uA > 2500000)
+		uA = 2500000;
 	sel = mt6362_map_reg_sel(uA, MT6362_CC_MIN, MT6362_CC_MAX,
 				 MT6362_CC_STEP);
 	ret = regmap_update_bits(data->regmap,
@@ -2730,6 +2738,17 @@ static int mt6362_chg_parse_dt_data(struct device *dev,
 		if (of_property_read_u32(np, u32_opts[i].name,
 					 u32_opts[i].val_ptr))
 			dev_err(dev, "error reading '%s'\n", u32_opts[i].name);
+
+	/*
+	 * Stage 5: cap the DT-read initial ichg at the pack step. The
+	 * compiled default is 2500000 uA; stock DT (2000000 uA, kept on
+	 * the phone by Image.gz-only flashing) still wins for the
+	 * initial value, which is fine: the charger manager selects
+	 * and enables the real current each cycle under the JEITA +
+	 * s5_charge_cc_cap_ua() clamps before charging starts.
+	 */
+	if (pdata->ichg > 2500000)
+		pdata->ichg = 2500000;
 
 	ret = of_property_read_string(np, "chg_name", &pdata->chg_name);
 	if (ret)

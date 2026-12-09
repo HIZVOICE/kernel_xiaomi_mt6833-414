@@ -47,7 +47,7 @@
 			io-channel-names = "USBID", "VBUSDIV5", "VSYS", "VBAT",
 					   "IBUS", "IBAT", "TEMP_JC", "TS";
 			chg_name = "primary_chg";
-			ichg = <2000000>;		/* uA */
+			ichg = <2500000>;		/* uA */
 			aicr = <500000>;		/* uA */
 			mivr = <4400000>;		/* uV */
 			cv = <4350000>;			/* uA */

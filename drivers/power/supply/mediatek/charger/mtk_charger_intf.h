@@ -44,6 +44,21 @@ struct charger_data;
 #define CHARGING_INTERVAL 10
 #define CHARGING_FULL_INTERVAL 20
 
+/*
+ * Phoenix Stage 5 fast-charge pack: driver-side charge-current ceiling.
+ * AnyKernel3 flashes Image.gz only (no dtb), so the charger DT values on
+ * the phone stay stock (ac 2050000 uA, JEITA t4 48 C / cc 3200000 uA).
+ * These compiled limits therefore carry the 2.5 A step and the 45 C cap:
+ * battery charge current is clamped to S5_CHARGE_CC_MAX_UA below
+ * S5_CHARGE_HOT_TEMP_C and to S5_CHARGE_CC_HOT_UA at or above it,
+ * regardless of DT. The 58 C JEITA stop and all colder JEITA bands are
+ * untouched (the cap is a min(), so stricter bands still win).
+ */
+#define S5_CHARGE_CC_MAX_UA	2500000
+#define S5_CHARGE_CC_HOT_UA	2000000
+#define S5_CHARGE_HOT_TEMP_C	45
+int s5_charge_cc_cap_ua(struct charger_manager *info);
+
 #define CHRLOG_ERROR_LEVEL   1
 #define CHRLOG_DEBUG_LEVEL   2
 

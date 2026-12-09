@@ -41,7 +41,7 @@
 #
 # Trigger: manual only (workflow_dispatch).
 
-name: Phoenix Stage 5 Gaming DEBUG build (SUSFS + FinaSU + RAM + Gaming packs, camellia)
+name: Phoenix Stage 5 Fast-charge DEBUG build (SUSFS + FinaSU + RAM + gaming + charge packs, camellia)
 
 on:
   workflow_dispatch:
@@ -58,7 +58,7 @@ env:
   KSU_SECOND_SIGNATURE_RELEASE: "1"
   CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250928-release/Clang-22.0.0git-20250928.tar.gz
   AK3_SHA: 880c56adb54d6c46062a2fe4242a81a8f0da4d05
-  ZIP_NAME: AnyKernel3-camellia-PhoenixStage5Game.zip
+  ZIP_NAME: AnyKernel3-camellia-PhoenixStage5Charge.zip
 
 jobs:
   build:
@@ -162,6 +162,36 @@ jobs:
             grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
           done
           echo "Stage 5 gaming source gates OK (schedutil 500us, GED 15%, FPSGO up-step, thermal +3C)"
+          # Stage 5 fast-charge pack gates (source). AnyKernel3 packages
+          # Image.gz ONLY (step 9 copies no dtb), so the phone keeps its
+          # stock charger DT: the 2.5A step and the 45C cap MUST be
+          # carried by compiled driver clamps, asserted first. The DT
+          # values below are kept correct for any future dtb-flashing
+          # flow, but on-device safety does not depend on them.
+          grep -q '#define S5_CHARGE_CC_MAX_UA.2500000' kernel/drivers/power/supply/mediatek/charger/mtk_charger_intf.h || { echo "ERROR: S5_CHARGE_CC_MAX_UA != 2500000"; exit 1; }
+          grep -q '#define S5_CHARGE_CC_HOT_UA.2000000' kernel/drivers/power/supply/mediatek/charger/mtk_charger_intf.h || { echo "ERROR: S5_CHARGE_CC_HOT_UA != 2000000"; exit 1; }
+          grep -q '#define S5_CHARGE_HOT_TEMP_C.45' kernel/drivers/power/supply/mediatek/charger/mtk_charger_intf.h || { echo "ERROR: S5_CHARGE_HOT_TEMP_C != 45"; exit 1; }
+          grep -q 'int s5_charge_cc_cap_ua(struct charger_manager \*info)' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: s5_charge_cc_cap_ua definition missing"; exit 1; }
+          grep -q 'info->battery_temp >= S5_CHARGE_HOT_TEMP_C' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: 45C cap comparison missing"; exit 1; }
+          grep -q 'sw_jeita->cc = s5_charge_cc_cap_ua(info)' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: JEITA cc driver clamp missing"; exit 1; }
+          grep -q 'info->data.ac_charger_current = S5_CHARGE_CC_MAX_UA' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: driver-side ac_charger_current raise missing"; exit 1; }
+          grep -q 'info->data.ac_charger_input_current = S5_CHARGE_CC_MAX_UA' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: driver-side ac input raise missing"; exit 1; }
+          grep -q 'info->data.jeita_temp_t4_to_t5_cc = S5_CHARGE_CC_HOT_UA' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: driver-side JEITA hot cc cap missing"; exit 1; }
+          grep -q 'pdata->charging_current_limit = s5_charge_cc_cap_ua(info)' kernel/drivers/power/supply/mediatek/charger/mtk_switch_charging2.c || { echo "ERROR: final charging-current clamp missing in switch_charging2"; exit 1; }
+          grep -q 'if (uA > 2500000)' kernel/drivers/power/supply/mediatek/charger/mt6362-chg.c || { echo "ERROR: MT6362 ICHG hard cap missing"; exit 1; }
+          grep -q '.ichg = 2500000,' kernel/drivers/power/supply/mediatek/charger/mt6362-chg.c || { echo "ERROR: mt6362 default ichg != 2500000"; exit 1; }
+          grep -q '2500000, 1800000, 1400000, 1200000, 1000000,' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: graduated QC2 thermal array missing"; exit 1; }
+          grep -q 'charger_get_input_current_limit' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: input-current accessor missing"; exit 1; }
+          # DT values (correct for a dtb flow; inert under Image.gz-only AK3).
+          grep -q 'ac_charger_current = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: ac_charger_current != 2500000 in mt6833.dts"; exit 1; }
+          grep -q 'ac_charger_input_current = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: ac_charger_input_current != 2500000"; exit 1; }
+          grep -q 'jeita_temp_t4_to_t5_cc = <2000000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: JEITA >45C cc != 2000000"; exit 1; }
+          grep -q 'jeita_temp_t3_to_t4_cc = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: JEITA normal cc != 2500000"; exit 1; }
+          grep -q 'temp_t4_thres = <45>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: temp_t4_thres != 45"; exit 1; }
+          grep -q 'temp_t5_thres = <58>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: temp_t5_thres changed (emergency stop must stay 58)"; exit 1; }
+          grep -q 'max_charge_temp = <58>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: max_charge_temp changed (must stay 58)"; exit 1; }
+          grep -q 'ichg = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6360.dtsi || { echo "ERROR: mt6360.dtsi ichg != 2500000"; exit 1; }
+          echo "Stage 5 charge source gates OK (driver clamps carry 2.5A step + 45C cap; DT values correct; 58C stop intact)"
 
       - name: 5. Clone FinaSU @ pin, apply 4.14 compat patch, link driver
         run: |
@@ -283,6 +313,19 @@ jobs:
           grep -q '#define DEFAULT_DVFS_MARGIN 150' kernel/drivers/misc/mediatek/gpu/ged/src/ged_dvfs.c || { echo "ERROR: GED margin missing post-build"; exit 1; }
           grep -q 'TZCPU_INITCFG_TRIP_1_TEMP.*(68000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/tzcpu_initcfg.h || { echo "ERROR: thermal trip missing post-build"; exit 1; }
           echo ".config Stage 5 gaming gates OK (FPSGO/GED/schedutil on, gaming defaults in source)"
+          # Stage 5 fast-charge pack gates (built outputs): charger stack
+          # compiled in, and the driver clamp symbol present in the built
+          # objects (Image.gz carries the clamps; no dtb is flashed).
+          for sym in MTK_CHARGER MT6360_PMU_CHARGER MTK_SOFT_HVDCP_2; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          test -f kernel/out/drivers/power/supply/mediatek/charger/mtk_charger.o || { echo "ERROR: mtk_charger.o missing from build output"; exit 1; }
+          grep -aq 's5_charge_cc_cap_ua' kernel/out/drivers/power/supply/mediatek/charger/mtk_charger.o || { echo "ERROR: s5_charge_cc_cap_ua not in built mtk_charger.o"; exit 1; }
+          grep -aq 's5_charge_cc_cap_ua' kernel/out/drivers/power/supply/mediatek/charger/mtk_switch_charging2.o || { echo "ERROR: s5_charge_cc_cap_ua not referenced by built mtk_switch_charging2.o"; exit 1; }
+          grep -q 'sw_jeita->cc = s5_charge_cc_cap_ua(info)' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: JEITA cc clamp missing post-build"; exit 1; }
+          grep -q 'ac_charger_current = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: built tree ac_charger_current != 2500000"; exit 1; }
+          test -f kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb || ls kernel/out/arch/arm64/boot/dts/mediatek/ || { echo "ERROR: no dtb output"; exit 1; }
+          echo "Stage 5 charge gates OK (charger stack on, clamp symbol in built objects, dtb built but not flashed by AK3)"
           python3 - <<'PYEOF'
           import re, zlib
           p = "kernel/out/arch/arm64/boot/Image.gz"
@@ -332,15 +375,15 @@ jobs:
         run: |
           set -eo pipefail
           SHORT_SHA="$(git -C kernel rev-parse --short=8 HEAD)"
-          TAG="phoenix-debug-$(date -u +%Y%m%d)-${SHORT_SHA}-s5game"
+          TAG="phoenix-debug-$(date -u +%Y%m%d)-${SHORT_SHA}-s5charge"
           ZIP_SHA256="$(cut -d' ' -f1 "$ZIP_NAME.sha256")"
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           cat > release-notes.md <<EOF
           ## DEBUG BUILD — not yet phone-tested
 
-          Phoenix Stage 5 Gaming pack build for camellia (Redmi Note 10 5G), on the phone-proven Stage 1+2 r4 root stack (e56b3304) plus the Stage 5 RAM pack (c45cad18). This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback if it fails to boot: the Stage 0 zip (AnyKernel3-camellia-PhoenixStage0.zip, run 48263679987).
+          Phoenix Stage 5 fast-charge pack build for camellia (Redmi Note 10 5G), on the phone-proven Stage 1+2 r4 root stack plus the Stage 5 RAM and gaming packs (7cf2404f). This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the thermal phone test below passes. Fast charge is NOT phone-tested yet.** Fallback: the gaming-pack debug zip (7cf2404f), then RAM pack, then r4.
 
-          **Stage 5 Gaming pack (this build):** schedutil big-cluster (A76) up_rate_limit 1000 -> 500 us (faster ramp on frame deadlines; down rate unchanged); GED GPU DVFS margin 10% -> 15% (more GPU headroom, fewer missed frames); FPSGO GCC up-step 5 -> 10 (faster boost quota ramp when frames miss); thermal +3C within hard caps: CPU adaptive-throttle trip 65 -> 68C, ATM junction target 75 -> 78C, FPSGO thermal-aware threshold 65 -> 68C (117C emergency sysrst, skin/chassis target, battery and charger limits untouched). Panel/screen drivers untouched (Hizvoice constraint). RAM pack and root stack unchanged from c45cad18/r4. Fallback: RAM pack zip (phoenix-debug-20261209-c45cad18-s5ram), then r4.
+          **Stage 5 fast-charge pack (this build):** one stepped raise of the battery charge-current ceiling 2.0A -> 2.5A, enforced driver-side in compiled code because AnyKernel3 flashes Image.gz only (no dtb reaches the phone, so DT charger values stay stock on-device). Driver clamps: s5_charge_cc_cap_ua() caps battery charge current at 2500000 uA below 45C battery temp and 2000000 uA at 45C and above (JEITA cc clamp + final switch-charging clamp + PE40/PDC clamps + MT6362 ICHG hard cap 2500000 uA); DT-read ac_charger_current/ac_charger_input_current are raised to 2500000 uA in the charger DT parser so the step is reachable with stock DT; thermal input-current mitigation ceiling 2000mA -> 2500mA with cristidclxvi graduated QC2 derating (all derating steps + 0mA stops preserved). DT charger/JEITA values are also updated in-tree (ac 2500mA, JEITA t4 45C, hot cc 2000mA, normal cc 2500mA) for any future dtb-flashing flow, but safety does not depend on them. Emergency protections untouched: 58C charge stop, max_charge_temp 58C, cold derating (980mA at 0-5C, stop <=0C), CV/FFC voltages, safety timer, MIVR/AICL, TREG. RAM/gaming packs and root stack unchanged from 7cf2404f/r4. Panel/screen drivers untouched. Charge with the stock 18W QC adapter; log battery temp + current every 30s (see checklist).
 
           - Zip: \`$ZIP_NAME\`
           - SHA-256: \`$ZIP_SHA256\`
@@ -371,7 +414,10 @@ jobs:
           - [ ] Back up current boot image; verify zip SHA-256; flash; boots to Android
           - [ ] Root regression check: FinaSU manager still Working, root grants + modules fine (RAM pack must not break the r4 root pass)
           - [ ] RAM pack regression: app retention count + zram comp_algorithm shows lz4 (gaming pack must not regress the RAM pack)
-          - [ ] Gaming pack: fixed game scene 10 min — avg FPS + 1% low + frame-time graph BEFORE (c45cad18) vs AFTER; 20-min session with temp logging (CPU/GPU/battery every 30s); pass = FPS/1% low up or equal with battery temp <= 45C and no thermal shutdown; revert thermal +3C first if temps fail
+          - [ ] THERMAL (mandatory): baseline on the previous (gaming) build first, then charge 20% -> 80% screen-off and 20% -> 80% screen-on (fixed brightness, light use), stock 18W adapter + stock cable, ambient temp noted, start 20% (+/-2%); log battery temp + charge current every 30s (dumpsys battery + dmesg SW_JEITA/charging_current_limit lines, bugreport dmesg if direct dmesg is denied). PASS = battery temp <= 45C throughout both runs, no JEITA oscillation (<=2 band crossings, no 2500<->2000 flapping), 20->80 time improvement vs baseline recorded
+          - [ ] Warm-start: battery >= 45C (after gaming), plug in -> charge current <= 2000mA until temp falls below 45C
+          - [ ] Charge sanity: current reaches >2.0A battery-side at <45C; 5V-only adapter/USB port -> no disconnect cycling, current settles within adapter capability (AICL/MIVR); full-charge IEOC termination + recharge, no VBUS OVP events
+          - [ ] Gaming/RAM regression spot-check: one fixed game scene + retention count unchanged vs the gaming-pack build
           - [ ] Display regression only (panel drivers untouched): 60/90Hz switching as before, no flicker
           - [ ] Module install + reboot; module active
           - [ ] SUSFS: sus_path hide, sus_kstat spoof, uname spoof (apps), /proc/cmdline spoof, kallsyms symbol hiding
@@ -391,7 +437,7 @@ jobs:
           elif gh release create "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" \
               --repo "$GITHUB_REPOSITORY" \
               --prerelease \
-              --title "Phoenix Stage 5 Gaming DEBUG build ${SHORT_SHA} — schedutil/GED/FPSGO/thermal, NOT phone-tested yet" \
+              --title "Phoenix Stage 5 Fast-charge DEBUG build ${SHORT_SHA} — 2.5A step, driver 45C cap, NOT phone-tested yet" \
               --notes-file release-notes.md; then
             echo "Created and published debug pre-release: $TAG"
           else

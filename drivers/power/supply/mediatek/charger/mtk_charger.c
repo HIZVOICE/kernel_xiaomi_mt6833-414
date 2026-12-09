@@ -84,32 +84,32 @@ static DEFINE_MUTEX(consumer_mutex);
 #define THERMAL_MAX 25
 /* BSP.Charger - 2020.12.24 - modify thermal current limit - start */
 static int thermal_mitigation_dcp[THERMAL_MAX] = {
-	2000000, 2000000, 2000000, 1600000, 1600000,
+	2500000, 2500000, 2500000, 1600000, 1600000,
 	1600000, 1200000, 1200000, 1000000, 1000000,
-	1000000, 2000000, 2000000, 2000000, 2000000,
-	2000000, 2000000, 2000000, 2000000, 2000000,
-	2000000, 2000000, 0, 0, 0 };
+	1000000, 2500000, 2500000, 2500000, 2500000,
+	2500000, 2500000, 2500000, 2500000, 2500000,
+	2500000, 2500000, 0, 0, 0 };
 
 static int thermal_mitigation_qc2[THERMAL_MAX] = {
-	2000000, 2000000, 2000000, 2000000, 2000000,
-	1200000, 1200000, 1200000, 1000000, 1000000,
-	800000, 2000000, 2000000, 2000000, 2000000,
-	2000000, 1700000, 1700000, 1700000, 1700000,
-	1700000, 1700000, 0, 0, 0 };
+	2500000, 1800000, 1400000, 1200000, 1000000,
+	1000000, 800000, 800000, 600000, 500000,
+	400000, 2500000, 1700000, 1500000, 1400000,
+	1300000, 1300000, 1200000, 1200000, 1200000,
+	1100000, 1100000, 0, 0, 0 };
 
 static int thermal_mitigation_dcp_india[THERMAL_MAX] = {
-	2000000, 2000000, 2000000, 1600000, 1600000,
+	2500000, 2500000, 2500000, 1600000, 1600000,
 	1600000, 1200000, 1200000, 1000000, 1000000,
-	1000000, 2000000, 2000000, 2000000, 2000000,
-	2000000, 2000000, 2000000, 2000000, 2000000,
-	2000000, 2000000, 0, 0, 0 };
+	1000000, 2500000, 2500000, 2500000, 2500000,
+	2500000, 2500000, 2500000, 2500000, 2500000,
+	2500000, 2500000, 0, 0, 0 };
 
 static int thermal_mitigation_qc2_india[THERMAL_MAX] = {
-	2000000, 2000000, 2000000, 2000000, 2000000,
-	1200000, 1200000, 1200000, 1000000, 1000000,
-	800000, 2000000, 2000000, 2000000, 2000000,
-	1600000, 1600000, 1600000, 1500000, 1400000,
-	1200000, 1200000, 0, 0, 0 };
+	2500000, 1800000, 1400000, 1200000, 1000000,
+	1000000, 800000, 800000, 600000, 500000,
+	400000, 2500000, 1700000, 1500000, 1400000,
+	1300000, 1300000, 1200000, 1200000, 1200000,
+	1100000, 1100000, 0, 0, 0 };
 /* BSP.Charger - 2020.12.24 - modify thermal current limit - end */
 
 /* We use soft HVDCP2 solution, no need HVDCP3 */
@@ -1097,6 +1097,33 @@ int charger_get_vbus(void)
 
 /* internal algorithm common function end */
 
+/*
+ * Input current limit currently in force, in uA. This is the negotiated
+ * ceiling the charger is allowed to draw, not the instantaneous draw that
+ * charger_get_ibus_ma() reports. (Adopted from cristidclxvi lineage-23.2
+ * charging-control rework; measurement hook for Stage 5 charge pack.)
+ */
+int charger_get_input_current_limit(void)
+{
+	if (pinfo == NULL)
+		return 0;
+
+	return pinfo->chg1_data.input_current_limit;
+}
+
+/*
+ * Stage 5 fast-charge cap for the current battery temperature.
+ * info->battery_temp is refreshed every charger cycle by
+ * charger_update_data() before charger_check_status() runs the JEITA
+ * state machine and the charging algorithm selects currents.
+ */
+int s5_charge_cc_cap_ua(struct charger_manager *info)
+{
+	if (info->battery_temp >= S5_CHARGE_HOT_TEMP_C)
+		return S5_CHARGE_CC_HOT_UA;
+	return S5_CHARGE_CC_MAX_UA;
+}
+
 /* sw jeita */
 void sw_jeita_state_machine_init(struct charger_manager *info)
 {
@@ -1206,6 +1233,18 @@ void do_sw_jeita_state_machine(struct charger_manager *info)
 		sw_jeita->cc = info->data.jeita_temp_below_t0_cc;
 	} else
 		sw_jeita->cv = info->data.battery_cv;
+
+	/*
+	 * Stage 5: clamp the JEITA cc to the driver-side cap. This covers
+	 * the HVDCP path, which takes its charging current directly from
+	 * sw_jeita.cc, and every consumer of the JEITA clamp. Stock DT
+	 * would otherwise allow 3200000 uA up to 48 C and 2450000 uA at
+	 * 48-58 C; with the cap those become 2500000 uA below 45 C and
+	 * 2000000 uA at 45 C and above. TEMP_ABOVE_T5 keeps
+	 * charging=false (58 C stop) exactly as before.
+	 */
+	if (sw_jeita->cc > s5_charge_cc_cap_ua(info))
+		sw_jeita->cc = s5_charge_cc_cap_ua(info);
 
 	chr_err("[SW_JEITA]preState:%d newState:%d tmp:%d cv:%d cc:%d\n",
 		sw_jeita->pre_sm, sw_jeita->sm, info->battery_temp,
@@ -2277,6 +2316,26 @@ static int mtk_charger_parse_dt(struct charger_manager *info,
 		info->data.ac_charger_input_current = AC_CHARGER_INPUT_CURRENT;
 	}
 
+	/*
+	 * Stage 5 fast charge, driver-side: raise the AC ceilings to the
+	 * pack step in compiled code. The phone keeps its stock DT
+	 * (2050000 uA) because AnyKernel3 flashes Image.gz only, so
+	 * without this the 2.5 A step would never reach the charger.
+	 * Floor and cap are both S5_CHARGE_CC_MAX_UA: the effective AC
+	 * charging/input ceiling is 2500000 uA whatever DT says. The
+	 * temperature cap is applied separately per cycle (see
+	 * s5_charge_cc_cap_ua), and AICL/MIVR/thermal limits can still
+	 * pull the input current below this ceiling.
+	 */
+	if (info->data.ac_charger_current < S5_CHARGE_CC_MAX_UA)
+		info->data.ac_charger_current = S5_CHARGE_CC_MAX_UA;
+	if (info->data.ac_charger_current > S5_CHARGE_CC_MAX_UA)
+		info->data.ac_charger_current = S5_CHARGE_CC_MAX_UA;
+	if (info->data.ac_charger_input_current < S5_CHARGE_CC_MAX_UA)
+		info->data.ac_charger_input_current = S5_CHARGE_CC_MAX_UA;
+	if (info->data.ac_charger_input_current > S5_CHARGE_CC_MAX_UA)
+		info->data.ac_charger_input_current = S5_CHARGE_CC_MAX_UA;
+
 	if (of_property_read_u32(np, "non_std_ac_charger_current", &val) >= 0)
 		info->data.non_std_ac_charger_current = val;
 	else {
@@ -2438,6 +2497,23 @@ static int mtk_charger_parse_dt(struct charger_manager *info,
 			JEITA_TEMP_BELOW_T0_CC);
 		info->data.jeita_temp_below_t0_cc = JEITA_TEMP_BELOW_T0_CC;
 	}
+
+	/*
+	 * Stage 5: cap the DT-read JEITA cc values in compiled code so
+	 * the stored table already matches the pack ceiling (normal
+	 * bands <= 2500000 uA, hot band <= 2000000 uA) even with stock
+	 * DT. The per-cycle s5_charge_cc_cap_ua() clamp in
+	 * do_sw_jeita_state_machine() is the temperature-dependent
+	 * enforcement; these caps only stop a larger DT value from
+	 * being stored. Cold bands (2450000/980000/490000 uA) are
+	 * below the caps and pass through unchanged.
+	 */
+	if (info->data.jeita_temp_t3_to_t4_cc > S5_CHARGE_CC_MAX_UA)
+		info->data.jeita_temp_t3_to_t4_cc = S5_CHARGE_CC_MAX_UA;
+	if (info->data.jeita_temp_t2_to_t3_cc > S5_CHARGE_CC_MAX_UA)
+		info->data.jeita_temp_t2_to_t3_cc = S5_CHARGE_CC_MAX_UA;
+	if (info->data.jeita_temp_t4_to_t5_cc > S5_CHARGE_CC_HOT_UA)
+		info->data.jeita_temp_t4_to_t5_cc = S5_CHARGE_CC_HOT_UA;
 
 	if (of_property_read_u32(np, "temp_t5_thres", &val) >= 0)
 		info->data.temp_t5_thres = val;
