@@ -603,19 +603,22 @@ index 2955fb01..e8d220b4 100644
      filter_installed = READ_ONCE(ksu_syscall_table[__NR_init_module]) == (syscall_fn_t)filter_init_module &&
                         READ_ONCE(ksu_syscall_table[__NR_finit_module]) == (syscall_fn_t)filter_finit_module;
 diff --git a/kernel/hook/lsm_hook.c b/kernel/hook/lsm_hook.c
-index 4598c6bc..95257147 100644
 --- a/kernel/hook/lsm_hook.c
 +++ b/kernel/hook/lsm_hook.c
-@@ -14,6 +14,25 @@
+@@ -14,6 +14,29 @@
  #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
  #include "linux/static_call.h"
  #endif
 +
-+/* 4.14 compat: security_hook_heads are plain list_head chains on 4.14
-+   (struct security_hook_list.list is a list_head); from 5.1 they are
-+   hlist_head chains (hlist_node with pprev/first). The two APIs have the
-+   same iteration shape, so the port is a thin type/macro layer. */
-+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
++/* Phoenix compat: phoenix's LSM framework is the 5.1+ hlist form
++   (struct security_hook_list.list is an hlist_node, the
++   security_hook_heads members are hlist_head chains), backported with
++   the BPF-5.10 merge even though LINUX_VERSION_CODE reports 4.14.
++   Gating on the version alone picks the list_head variant and fails to
++   compile (and would corrupt the lists at runtime), so the hlist
++   variant is forced on this tree. */
++#define KSU_PHOENIX_LSM_HLIST 1
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0) || defined(KSU_PHOENIX_LSM_HLIST)
 +#define KSU_LSM_HEAD struct hlist_head
 +#define ksu_lsm_for_each_entry(entry, head, member) hlist_for_each_entry(entry, head, member)
 +#define ksu_lsm_head_empty(head) (!(head)->first)
@@ -632,7 +635,7 @@ index 4598c6bc..95257147 100644
  struct ksu_lsm_hook_entry {
      struct ksu_lsm_hook *hook;
  };
-@@ -102,7 +121,7 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
+@@ -102,7 +125,7 @@
      size_t i;
  #else
      unsigned long heads_addr;
@@ -641,7 +644,7 @@ index 4598c6bc..95257147 100644
      struct security_hook_list *selected_entry = NULL;
      void **selected_slot = NULL;
      void *selected_origin = NULL;
-@@ -288,13 +307,13 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
+@@ -288,13 +311,13 @@
          pr_warn("lookup head size failed");
      }
  
@@ -658,7 +661,7 @@ index 4598c6bc..95257147 100644
              void **slot = (void **)((char *)entry + hook->hook_offset);
              void *current_origin = READ_ONCE(*slot);
              int j;
-@@ -320,13 +339,13 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
+@@ -320,13 +343,13 @@
          if (selected_entry) {
              if (hook->offset) {
                  head += hook->offset;
@@ -674,7 +677,7 @@ index 4598c6bc..95257147 100644
                      void **slot = (void **)((char *)entry + hook->hook_offset);
                      void *current_origin = READ_ONCE(*slot);
                      if (current_origin == hook->replacement) {
-@@ -334,18 +353,24 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
+@@ -334,18 +357,24 @@
                          goto out_unlock;
                      }
                  }
@@ -687,7 +690,7 @@ index 4598c6bc..95257147 100644
                  } else {
                      selected_entry = &hook->list;
                      hook->list.head = head;
-+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0) || defined(KSU_PHOENIX_LSM_HLIST)
                      hook->list.list.next = NULL;
                      hook->list.list.pprev = &head->first;
 +#else
@@ -702,7 +705,7 @@ index 4598c6bc..95257147 100644
                      selected_origin = NULL;
                  }
              }
-@@ -411,7 +436,7 @@ void ksu_lsm_unhook(struct ksu_lsm_hook *hook)
+@@ -411,7 +440,7 @@
      slot = (void **)((char *)hook->entry + hook->hook_offset);
  #else
      if (hook->entry == &hook->list) {
@@ -1036,7 +1039,6 @@ index d23a4653..be4b68a5 100644
      struct file *dummy = anon_inode_getfile("dummy", &tmp, NULL, 0);
      if (IS_ERR(dummy)) {
 diff --git a/kernel/infra/seccomp_cache.c b/kernel/infra/seccomp_cache.c
-index a9d2b634..3c9ab42a 100644
 --- a/kernel/infra/seccomp_cache.c
 +++ b/kernel/infra/seccomp_cache.c
 @@ -5,9 +5,17 @@
@@ -1057,6 +1059,45 @@ index a9d2b634..3c9ab42a 100644
  struct action_cache {
      DECLARE_BITMAP(allow_native, SECCOMP_ARCH_NATIVE_NR);
  #ifdef SECCOMP_ARCH_COMPAT
+@@ -32,6 +40,7 @@
+ 
+ void ksu_seccomp_clear_cache(struct seccomp_filter *filter, int nr)
+ {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
+     if (!filter) {
+         return;
+     }
+@@ -45,10 +54,20 @@
+         clear_bit(nr, filter->cache.allow_compat);
+     }
+ #endif
++#else
++    /* Phoenix/stock 4.14: struct seccomp_filter has no action_cache
++       (added in 5.9) and a different layout, so there is no bitmap to
++       update — seccomp evaluates the BPF program on every syscall.
++       Writing through the 5.10-layout mirror above would corrupt the
++       kernel's seccomp_filter (prev/prog). */
++    (void)filter;
++    (void)nr;
++#endif
+ }
+ 
+ void ksu_seccomp_allow_cache(struct seccomp_filter *filter, int nr)
+ {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
+     if (!filter) {
+         return;
+     }
+@@ -62,4 +81,9 @@
+         set_bit(nr, filter->cache.allow_compat);
+     }
+ #endif
++#else
++    /* See ksu_seccomp_clear_cache: no action_cache on 4.14. */
++    (void)filter;
++    (void)nr;
++#endif
+ }
 diff --git a/kernel/infra/su_mount_ns.c b/kernel/infra/su_mount_ns.c
 index 5f6551bc..2e205296 100644
 --- a/kernel/infra/su_mount_ns.c
@@ -1440,7 +1481,6 @@ index 7ebe1fc1..67d3be99 100644
      ret = register_kprobe(&input_event_kp);
      pr_info("ksud: input_event_kp: %d\n", ret);
 diff --git a/kernel/selinux/inode.c b/kernel/selinux/inode.c
-index d4d3129d..09ba5654 100644
 --- a/kernel/selinux/inode.c
 +++ b/kernel/selinux/inode.c
 @@ -2,6 +2,7 @@
@@ -1451,12 +1491,12 @@ index d4d3129d..09ba5654 100644
  
  #include "objsec.h"
  #include "selinux/selinux.h"
-@@ -54,7 +55,11 @@ struct inode_security_struct *ksu_selinux_inode(const struct inode *inode)
+@@ -54,7 +55,11 @@
          return ERR_PTR(-EINVAL);
      }
      return security;
 -#else
-+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)
++#elif 1 /* phoenix: 5.1+ blob framework; selinux_inode() applies lbs_inode */
      return selinux_inode(inode);
 +#else
 +    /* 4.14: inode->i_security points directly at the inode_security_struct
@@ -1625,18 +1665,19 @@ index af875cd5..a52f920e 100644
      kvfree(payload);
  
 diff --git a/kernel/selinux/selinux.h b/kernel/selinux/selinux.h
-index df2a2d43..13e1d479 100644
 --- a/kernel/selinux/selinux.h
 +++ b/kernel/selinux/selinux.h
-@@ -5,6 +5,12 @@
+@@ -5,6 +5,14 @@
  #include <linux/version.h>
  #include <linux/cred.h>
  
-+/* 4.14 compat: selinux_cred() (the cred accessor) came with the 5.1 LSM blob
-+   rework; on 4.14 cred->security points directly at the task_security_struct. */
-+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0)
-+#define selinux_cred(cred) ((struct task_security_struct *)(cred)->security)
-+#endif
++/* Phoenix compat: phoenix carries the 5.1+ LSM blob framework
++   (cred->security is a blob base and selinux_cred() adds
++   selinux_blob_sizes.lbs_cred), backported with the BPF-5.10 merge
++   despite the 4.14 version. Use the kernel's objsec.h accessor; a
++   direct (cred)->security cast would read the wrong offset (and the
++   macro would also corrupt objsec.h's inline definition). */
++#include "objsec.h"
 +
  #define KERNEL_SU_DOMAIN "ksu"
  #define KERNEL_SU_FILE "ksu_file"

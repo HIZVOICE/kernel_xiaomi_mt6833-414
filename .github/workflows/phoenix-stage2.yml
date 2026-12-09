@@ -305,7 +305,7 @@ jobs:
 
           Stage 2 (new in this build):
           - FinaSU root driver @ fbf8e003 (v1.5.0, KSU_VERSION 33174), Tracepoint hook backend, manager signature slot 2 (FinaSU v1.5.0 manager APK)
-          - Hizvoice 4.14 compat patch (finasu-compat-4.14.patch: 33 files / 112 hunks — direct-args syscall hooks, ksu_call_orig_syscall, PT_REAL_REGS <4.17 gate, sys_ni_syscall lookup, preinit clone3->clone, SELinux policy ports)
+          - Hizvoice 4.14 compat patch (finasu-compat-4.14.patch: 33 files / 115 hunks — direct-args syscall hooks, ksu_call_orig_syscall, PT_REAL_REGS <4.17 gate, sys_ni_syscall lookup, preinit clone3->clone, SELinux policy ports; phoenix amendments: LSM hlist layer forced (phoenix LSM is the 5.1+ hlist form backported with BPF-5.10), selinux_cred()/selinux_inode() blob offsets via objsec.h, seccomp cache ops no-oped below 5.9)
           - SUSFS reboot dispatch inserted in kernel/reboot.c (gated by CONFIG_KSU_SUSFS; phoenix had no pre-existing KSU hook to re-gate)
           - Driver wiring: drivers/Makefile + drivers/Kconfig kernelsu lines; defconfig adds CONFIG_EXT4_FS, CONFIG_OVERLAY_FS, CONFIG_KSU, CONFIG_KSU_HOOK_TRACEPOINT, CONFIG_KSU_SUSFS (SUSFS sub-options default on)
           - SUSFS is live in this build (Stage 1 alone was inert): sus_path, sus_mount, sus_kstat, spoof_uname, cmdline spoof, open_redirect, sus_map, symbol hiding, SELinux hide
@@ -321,11 +321,25 @@ jobs:
           - [ ] Regressions: 60/90Hz switching, touch after wake, fingerprint, cameras, audio/mic, telephony/data/Wi-Fi/BT, charging, idle drain
           - [ ] On failure: capture last_kmsg/ramoops + dmesg, restore Stage 0 zip, bisect Stage 1 vs Stage 2
           EOF
-          gh release create "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" \
-            --repo "$GITHUB_REPOSITORY" \
-            --prerelease \
-            --title "Phoenix Stage 1+2 DEBUG build ${SHORT_SHA} — NOT phone-tested yet" \
-            --notes-file release-notes.md
+          # This fork's Actions token can upload release assets but is
+          # refused release creation (403 "Resource not accessible by
+          # integration"), so the release is normally pre-created via the
+          # PAT helper and this step uploads to it. Try create first so
+          # the workflow still works standalone where creation is allowed.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG pre-created - uploading assets"
+            gh release upload "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          elif gh release create "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
+              --prerelease \
+              --title "Phoenix Stage 1+2 DEBUG build ${SHORT_SHA} — NOT phone-tested yet" \
+              --notes-file release-notes.md; then
+            echo "Created and published debug pre-release: $TAG"
+          else
+            echo "Release $TAG does not exist and creation was refused." >&2
+            echo "Pre-create it with the PAT helper (create-release), then re-run this job or upload the artifact manually." >&2
+            exit 1
+          fi
           echo "Published debug pre-release: $TAG"
           echo "### Debug pre-release: $TAG" >> "$GITHUB_STEP_SUMMARY"
 
