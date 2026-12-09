@@ -45,6 +45,13 @@
 # CONFIG_KSU_HOOK_SUSFS_INLINE, so the tracepoint backend registers the
 # hook with SUSFS on; the inline backend is unaffected.
 #
+# r4 amendment (2026-12-09, prep): the r3 setresuid guard change is
+# REVERTED (dispatcher hook stays unregistered under CONFIG_KSU_SUSFS;
+# the kernel now calls ksu_handle_setresuid inline from __sys_setresuid
+# via susfs-setresuid-inline-phoenix.patch). Added: lazy zygote /
+# zygote_next SID re-resolve (kernel/selinux/selinux.c), deterministic
+# crowning at post-fs-data (kernel/runtime/boot_event.c), and a NO_SU
+# guard while no manager is crowned (kernel/hook/setuid_hook.c).
 diff --git a/kernel/core/init.c b/kernel/core/init.c
 index c6c1e41e..24ffe5f2 100644
 --- a/kernel/core/init.c
@@ -829,7 +836,7 @@ index 3ae74a2a..11f2552a 100644
  
      // Register syscall hooks via dispatcher
 -#ifndef CONFIG_KSU_SUSFS
-+#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE
++#ifndef CONFIG_KSU_SUSFS
      err = ksu_register_syscall_hook(__NR_setresuid, ksu_hook_setresuid);
      if (err)
          ret = err;
@@ -838,7 +845,7 @@ index 3ae74a2a..11f2552a 100644
  #endif
  
 -#ifndef CONFIG_KSU_SUSFS
-+#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE
++#ifndef CONFIG_KSU_SUSFS
      ksu_unregister_syscall_hook(__NR_setresuid);
  #endif
      ksu_unregister_syscall_hook(__NR_execve);
@@ -2080,3 +2087,96 @@ index 8624a8ee..dda70820 100644
              kfree(tw);
              pr_warn("install fd add task_work failed\n");
          }
+diff --git a/kernel/selinux/selinux.c b/kernel/selinux/selinux.c
+--- a/kernel/selinux/selinux.c
++++ b/kernel/selinux/selinux.c
+@@ -3,6 +3,7 @@
+ #include "linux/sched.h"
+ #include "objsec.h"
+ #include "linux/version.h"
++#include <linux/jiffies.h>
+ #include "klog.h" // IWYU pragma: keep
+ #include "ksu.h"
+ 
+@@ -266,6 +267,26 @@
+     *out_sid = sid;
+ }
+ 
++/* r4 (camellia 4.14): a context such as zygote_next may only enter the
++ * policy when module sepolicy is applied at post-fs-data (Zygisk Next on
++ * AOSP-based ROMs), possibly after susfs_set_batch_sid() already cached
++ * a 0 for it, and external policy loads never refresh this cache. Treat
++ * a cached 0 as "not resolved yet", not "does not exist": re-resolve
++ * lazily, throttled to one attempt per second per SID. Runs in the
++ * setresuid handler's process context, which may sleep. */
++static void susfs_resolve_sid_lazy(const char *secctx_name, u32 *out_sid,
++                                   unsigned long *last_try)
++{
++    if (*out_sid)
++        return;
++    if (time_before(jiffies, *last_try + HZ))
++        return;
++    *last_try = jiffies;
++    susfs_cache_sid(secctx_name, out_sid);
++    if (*out_sid)
++        pr_info("susfs: resolved %s SID lazily: %u\n", secctx_name, *out_sid);
++}
++
+ bool susfs_is_sid_equal(const struct cred *cred, u32 sid2)
+ {
+     const ksu_selinux_cred_t *tsec;
+@@ -305,11 +326,18 @@
+ 
+ bool susfs_is_current_zygote_domain(void)
+ {
++    static unsigned long last_try;
++
++    susfs_resolve_sid_lazy(ZYGOTE_CONTEXT, &susfs_zygote_sid, &last_try);
+     return susfs_zygote_sid && current_selinux_sid() == susfs_zygote_sid;
+ }
+ 
+ bool susfs_is_current_zygote_next_domain(void)
+ {
++    static unsigned long last_try;
++
++    susfs_resolve_sid_lazy(ZYGOTE_NEXT_CONTEXT, &susfs_zygote_next_sid,
++                           &last_try);
+     return susfs_zygote_next_sid && current_selinux_sid() == susfs_zygote_next_sid;
+ }
+ 
+diff --git a/kernel/runtime/boot_event.c b/kernel/runtime/boot_event.c
+--- a/kernel/runtime/boot_event.c
++++ b/kernel/runtime/boot_event.c
+@@ -33,6 +33,13 @@
+     ksu_dynamic_manager_load();
+ #endif
+     ksu_observer_init();
++    /* r4 (camellia 4.14): crown deterministically now instead of waiting
++     * for a packages.list fsnotify event. A manager process specialized
++     * before crowning lands misses the manager branch of the setresuid
++     * handler (no driver fd, NO_SU mark) for its whole lifetime. The
++     * observer stays in place for later package changes. Runs in ksud's
++     * post-fs-data ioctl context (sleepable, /data already mounted). */
++    track_throne(false);
+     // Sanity check for safe mode only needs early-boot input samples.
+     ksu_stop_input_hook_runtime();
+     ksu_selinux_hide_handle_post_fs_data();
+diff --git a/kernel/hook/setuid_hook.c b/kernel/hook/setuid_hook.c
+--- a/kernel/hook/setuid_hook.c
++++ b/kernel/hook/setuid_hook.c
+@@ -80,7 +80,14 @@
+         return;
+     }
+ 
+-    susfs_set_current_proc_no_su();
++    /* r4 (camellia 4.14): do not mark NO_SU while no manager is crowned
++     * yet. A manager process specialized in that window would otherwise
++     * be poisoned with the mark (su hidden, shell queries fail) and miss
++     * its driver fd for its whole lifetime. The window is short (closed
++     * deterministically at post-fs-data); hiding for processes
++     * specialized inside it is unchanged in every other respect. */
++    if (ksu_is_manager_appid_valid())
++        susfs_set_current_proc_no_su();
+ }
+ #endif
+ 

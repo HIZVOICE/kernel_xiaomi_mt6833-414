@@ -14,9 +14,13 @@
 #     camellia_defconfig: EXT4_FS/OVERLAY_FS/KSU/KSU_HOOK_TRACEPOINT/
 #     KSU_SUSFS), the SUSFS reboot dispatch inserted in kernel/reboot.c
 #     (gated by CONFIG_KSU_SUSFS), and finasu-compat-4.14.patch at repo
-#     root (Hizvoice's Voice-A 4.14 compat patch, 34 files / 117 hunks,
-#     verified to apply clean to FinaSU @ fbf8e003; r3 adds the
-#     setresuid-guard fix described in the release notes below).
+#     root (Hizvoice's Voice-A 4.14 compat patch, 37 files / 122 hunks,
+#     verified to apply clean to FinaSU @ fbf8e003; r4 reverts the r3
+#     setresuid guard change and adds the fixes described in the release
+#     notes below). kernel/sys.c also carries the SUSFS inline
+#     setresuid hook (ksu_handle_setresuid call in SYSCALL_DEFINE3
+#     (setresuid), gated CONFIG_KSU_SUSFS; provenance patch
+#     susfs-setresuid-inline-phoenix.patch at repo root).
 #
 # The FinaSU driver itself is cloned at build time (step 5), exactly as
 # Voice-A v2 does: Kbuild derives KSU_VERSION=33174 from the FinaSU
@@ -133,6 +137,8 @@ jobs:
           # Stage 2 wiring (driver clone itself is step 5).
           grep -q 'obj-$(CONFIG_KSU) += kernelsu/' kernel/drivers/Makefile || { echo "ERROR: kernelsu wiring missing from drivers/Makefile"; exit 1; }
           grep -q 'source "drivers/kernelsu/Kconfig"' kernel/drivers/Kconfig || { echo "ERROR: kernelsu Kconfig source missing from drivers/Kconfig"; exit 1; }
+          grep -q '(void)ksu_handle_setresuid(ruid, euid, suid)' kernel/kernel/sys.c || { echo "ERROR: SUSFS inline setresuid hook missing from kernel/sys.c (r4)"; exit 1; }
+          grep -q 'extern int ksu_handle_setresuid' kernel/kernel/sys.c || { echo "ERROR: ksu_handle_setresuid extern missing from kernel/sys.c (r4)"; exit 1; }
           grep -q 'ksu_handle_sys_reboot' kernel/kernel/reboot.c || { echo "ERROR: SUSFS reboot dispatch missing from kernel/reboot.c"; exit 1; }
           grep -q 'CONFIG_KSU_SUSFS' kernel/kernel/reboot.c || { echo "ERROR: reboot dispatch not gated by CONFIG_KSU_SUSFS"; exit 1; }
           for sym in EXT4_FS OVERLAY_FS KSU KSU_HOOK_TRACEPOINT KSU_SUSFS; do
@@ -153,13 +159,24 @@ jobs:
           [ "$COUNT" = "$FINASU_COMMITS" ] || { echo "ERROR: commit count mismatch (KSU_VERSION would not be $KSU_VERSION)"; exit 1; }
           git -C kernel/KernelSU fetch --tags https://github.com/LyraVoid/FinaSU.git || echo "WARNING: tag fetch failed (version-full will read vunknown)"
           # 4.14 compat patch (Voice-A v2 patch, verified unchanged on
-          # this pin: 34 files / 117 hunks, zero re-anchoring; r3 adds
-          # the setresuid-guard fix in syscall_hook_manager.c).
+          # this pin: 37 files / 122 hunks, zero re-anchoring; r4
+          # reverts the r3 setresuid guard change — the dispatcher hook
+          # stays unregistered under CONFIG_KSU_SUSFS and the inline
+          # sys.c call site is the single handler entry — and adds the
+          # lazy SID re-resolve, post-fs-data crowning and NO_SU guard).
           git -C kernel/KernelSU apply --check "$GITHUB_WORKSPACE/kernel/finasu-compat-4.14.patch"
           git -C kernel/KernelSU apply "$GITHUB_WORKSPACE/kernel/finasu-compat-4.14.patch"
           git -C kernel/KernelSU diff --stat | tail -3
           grep -q 'ksu_call_orig_syscall' kernel/KernelSU/kernel/hook/syscall_hook.h || { echo "ERROR: compat helper ksu_call_orig_syscall missing after patch"; exit 1; }
           grep -q 'sys_ni_syscall' kernel/KernelSU/kernel/hook/arm64/syscall_hook.c || { echo "ERROR: ni_syscall 4.14 lookup missing after patch"; exit 1; }
+          # r4 gates: dispatcher setresuid hook must stay unregistered
+          # under SUSFS (inline call site is the only entry), and the
+          # three r4 driver fixes must be present.
+          grep -q '#ifndef CONFIG_KSU_SUSFS' kernel/KernelSU/kernel/hook/syscall_hook_manager.c || { echo "ERROR: setresuid dispatcher guard not reverted to CONFIG_KSU_SUSFS (r4)"; exit 1; }
+          ! grep -q '#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE' kernel/KernelSU/kernel/hook/syscall_hook_manager.c || { echo "ERROR: r3 guard change still present (r4 must revert it)"; exit 1; }
+          grep -q 'susfs_resolve_sid_lazy' kernel/KernelSU/kernel/selinux/selinux.c || { echo "ERROR: lazy SID re-resolve missing (r4)"; exit 1; }
+          grep -q 'track_throne(false);' kernel/KernelSU/kernel/runtime/boot_event.c || { echo "ERROR: post-fs-data crowning missing (r4)"; exit 1; }
+          grep -q 'ksu_is_manager_appid_valid()' kernel/KernelSU/kernel/hook/setuid_hook.c || { echo "ERROR: NO_SU guard missing (r4)"; exit 1; }
           # Driver symlink (commit helper cannot write mode-120000
           # blobs; recreate exactly as FinaSU setup.sh / Voice-A base).
           ln -sfn ../KernelSU/kernel kernel/drivers/kernelsu
@@ -286,9 +303,9 @@ jobs:
           cat > release-notes.md <<EOF
           ## DEBUG BUILD — not yet phone-tested
 
-          Phoenix Stage 1+2 stack build for camellia (Redmi Note 10 5G), r3. This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback if it fails to boot: the Stage 0 zip (AnyKernel3-camellia-PhoenixStage0.zip, run 48263679987).
+          Phoenix Stage 1+2 stack build for camellia (Redmi Note 10 5G), r4. This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback if it fails to boot: the Stage 0 zip (AnyKernel3-camellia-PhoenixStage0.zip, run 48263679987).
 
-          **r3 fix (this build):** the r2 build (7f7bdb9d) booted on the phone with SUSFS working, but the FinaSU manager showed Unsupported and root grants did not work. Cause: FinaSU registers its setresuid dispatcher hook only \`#ifndef CONFIG_KSU_SUSFS\`, expecting the SUSFS kernel patch to call \`ksu_handle_setresuid()\` — the camellia SUSFS patch has no such call site, so the manager process never received its \`[ksu_driver]\` fd. r3 changes both guards (register + unregister, \`kernel/hook/syscall_hook_manager.c\`) to \`#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE\`, so the tracepoint backend registers the setresuid hook with SUSFS on and the manager fd installs at app specialization. Nothing else changed.
+          **r4 fix (this build):** r3 (929b3a9b) registered the FinaSU setresuid dispatcher hook under SUSFS; on the phone the manager still showed Unsupported and the SUSFS/Zygisk rows disappeared. r4 takes the upstream-designed route instead: the dispatcher hook stays unregistered under CONFIG_KSU_SUSFS (r3 guard change reverted) and kernel/sys.c calls ksu_handle_setresuid() inline from SYSCALL_DEFINE3(setresuid), gated CONFIG_KSU_SUSFS, at the top of setresuid before commit_creds (upstream SUSFS v2.3.0 placement) — the handler runs exactly once with the arguments its SUSFS branch expects. Three driver-side hardening fixes ride along: (1) lazy, throttled re-resolve of the zygote/zygote_next SELinux SIDs so a zygote_next type that enters the policy at post-fs-data (Zygisk Next module sepolicy) is picked up instead of a permanently cached 0 forcing the plain-zygote umount path; (2) deterministic manager crowning at post-fs-data (track_throne(false) in on_post_fs_data) so the manager appid is set before app processes specialize; (3) no NO_SU mark while no manager is crowned yet, so a manager process specialized early cannot be poisoned for its lifetime. Fallback if it fails to boot: the Stage 0 zip; if root regresses, r2 (7f7bdb9d) is the last build with working SUSFS/ksud/LSPosed.
 
           - Zip: \`$ZIP_NAME\`
           - SHA-256: \`$ZIP_SHA256\`
@@ -309,7 +326,7 @@ jobs:
 
           Stage 2 (new in this build):
           - FinaSU root driver @ fbf8e003 (v1.5.0, KSU_VERSION 33174), Tracepoint hook backend, manager signature slot 2 (FinaSU v1.5.0 manager APK)
-          - Hizvoice 4.14 compat patch (finasu-compat-4.14.patch: 34 files / 117 hunks — direct-args syscall hooks, ksu_call_orig_syscall, PT_REAL_REGS <4.17 gate, sys_ni_syscall lookup, preinit clone3->clone, SELinux policy ports; phoenix amendments: LSM hlist layer forced (phoenix LSM is the 5.1+ hlist form backported with BPF-5.10), selinux_cred()/selinux_inode() blob offsets via objsec.h, seccomp cache ops no-oped below 5.9; r3: setresuid hook guards changed from CONFIG_KSU_SUSFS to CONFIG_KSU_HOOK_SUSFS_INLINE so the manager driver fd installs with SUSFS on)
+          - Hizvoice 4.14 compat patch (finasu-compat-4.14.patch: 37 files / 122 hunks — direct-args syscall hooks, ksu_call_orig_syscall, PT_REAL_REGS <4.17 gate, sys_ni_syscall lookup, preinit clone3->clone, SELinux policy ports; phoenix amendments: LSM hlist layer forced (phoenix LSM is the 5.1+ hlist form backported with BPF-5.10), selinux_cred()/selinux_inode() blob offsets via objsec.h, seccomp cache ops no-oped below 5.9; r4: r3 guard change reverted (dispatcher setresuid hook unregistered under CONFIG_KSU_SUSFS; inline sys.c call site instead), lazy zygote/zygote_next SID re-resolve, deterministic post-fs-data crowning, NO_SU guard while uncrowned)
           - SUSFS reboot dispatch inserted in kernel/reboot.c (gated by CONFIG_KSU_SUSFS; phoenix had no pre-existing KSU hook to re-gate)
           - Driver wiring: drivers/Makefile + drivers/Kconfig kernelsu lines; defconfig adds CONFIG_EXT4_FS, CONFIG_OVERLAY_FS, CONFIG_KSU, CONFIG_KSU_HOOK_TRACEPOINT, CONFIG_KSU_SUSFS (SUSFS sub-options default on)
           - SUSFS is live in this build (Stage 1 alone was inert): sus_path, sus_mount, sus_kstat, spoof_uname, cmdline spoof, open_redirect, sus_map, symbol hiding, SELinux hide
@@ -317,7 +334,7 @@ jobs:
           ### Phone test (pending — this build is not phone-tested yet)
 
           - [ ] Back up current boot image; verify zip SHA-256; flash; boots to Android
-          - [ ] Pass 2 focus (r3 fix): FinaSU manager (v1.5.0, 33174) shows Working (not Unsupported); root grant prompt works; su shell works; dmesg shows \`registered syscall hook for nr=147\` and \`ksu fd installed\` for the manager pid
+          - [ ] Pass 2 focus (r4 fix): FinaSU manager (v1.5.0, 33174) shows Working (not Unsupported) on first launch after boot; root grant prompt works; su shell works; SUSFS/Zygisk rows present; dmesg shows \`Crowning manager: me.yuki.fina\` at post-fs-data time, \`ksu fd installed\` for the manager pid, and NO \`registered syscall hook for nr=147\` (inline hook by design)
           - [ ] Module install + reboot; module active
           - [ ] SUSFS: sus_path hide, sus_kstat spoof, uname spoof (apps), /proc/cmdline spoof, kallsyms symbol hiding
           - [ ] SELinux hide: registration in dmesg, no avc denials storm, enforcing still on
@@ -336,7 +353,7 @@ jobs:
           elif gh release create "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" \
               --repo "$GITHUB_REPOSITORY" \
               --prerelease \
-              --title "Phoenix Stage 1+2 DEBUG build ${SHORT_SHA} r3 — setresuid fix, NOT phone-tested yet" \
+              --title "Phoenix Stage 1+2 DEBUG build ${SHORT_SHA} r4 — inline setresuid hook, NOT phone-tested yet" \
               --notes-file release-notes.md; then
             echo "Created and published debug pre-release: $TAG"
           else
