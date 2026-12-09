@@ -121,11 +121,15 @@ jobs:
           # is dropped below for the same reason (no cache persists
           # between CI runs, so it only adds overhead here — upstream
           # uses it locally where the cache survives).
-          sudo fallocate -l 10G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=10240
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          # GitHub runners already carry an active /swapfile (run
+          # 48255566172 died here with "Text file busy"), so add a
+          # second one and treat the whole step as best-effort.
+          sudo fallocate -l 10G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=10240 || true
+          sudo chmod 600 /swapfile2 || true
+          sudo mkswap /swapfile2 || true
+          sudo swapon /swapfile2 || true
           free -h
+          swapon --show || true
 
       - name: 5. Build Image.gz + dtbs (upstream build.sh recipe)
         run: |
