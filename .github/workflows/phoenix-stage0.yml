@@ -20,14 +20,12 @@
 #
 # Pins:
 #   kernel: HIZVOICE/kernel_xiaomi_mt6833-414 flyme
-#           @ 156c1927c019c2b7cefbf899d24705c64613394a
-#           (upstream a61b2f5c + FTS8722 restore: the base as
-#           published does not compile because the phoenix import
-#           lost stock's 0-byte FT8722/include/firmware/fw_sample.i
-#           (run 48255965307). FT8722 is a real camellia panel
-#           variant — its Tianma panel driver calls FTS hooks
-#           unconditionally — so the fix restores the stock file
-#           rather than dropping the driver.)
+#           @ 295d5a8621bae75fd56469fff1af4a4ef99c5ca7
+#           (upstream a61b2f5c + two base fixes found by Stage 0:
+#           restore stock's 0-byte FT8722 fw_sample.i lost in the
+#           phoenix import, and enable LWTUNNEL so the eBPF set's
+#           LWTUNNEL_BPF survives oldconfig instead of being
+#           silently dropped.)
 #   clang:  ZyCromerZ Clang 22.0.0git-20250928-release (upstream URL)
 #   ak3:    Addster09/AnyKernel3 main
 #           @ 880c56adb54d6c46062a2fe4242a81a8f0da4d05
@@ -43,7 +41,7 @@ permissions:
   contents: read
 
 env:
-  KERNEL_SHA: 156c1927c019c2b7cefbf899d24705c64613394a
+  KERNEL_SHA: 295d5a8621bae75fd56469fff1af4a4ef99c5ca7
   CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250928-release/Clang-22.0.0git-20250928.tar.gz
   AK3_SHA: 880c56adb54d6c46062a2fe4242a81a8f0da4d05
   ZIP_NAME: AnyKernel3-camellia-PhoenixStage0.zip
@@ -174,8 +172,10 @@ jobs:
       - name: 6. VERIFY (post-build) — gate, stops the job before packaging on any failure
         run: |
           set -eo pipefail
+          echo "built .config eBPF symbols:"
+          grep -E '^#? ?CONFIG_(BPF|BPF_SYSCALL|CGROUP_BPF|BPF_JIT|BPF_JIT_ALWAYS_ON|BPF_EVENTS|NET_CLS_BPF|NET_ACT_BPF|LWTUNNEL|LWTUNNEL_BPF|NETFILTER_XT_MATCH_BPF|INET_DIAG|INET_TCP_DIAG|INET_UDP_DIAG|SOCK_CGROUP_DATA)[= ]' kernel/out/.config || true
           for sym in BPF BPF_SYSCALL CGROUP_BPF BPF_JIT BPF_EVENTS \
-                     NET_CLS_BPF NET_ACT_BPF LWTUNNEL_BPF NETFILTER_XT_MATCH_BPF \
+                     NET_CLS_BPF NET_ACT_BPF LWTUNNEL LWTUNNEL_BPF NETFILTER_XT_MATCH_BPF \
                      INET_DIAG INET_TCP_DIAG INET_UDP_DIAG SOCK_CGROUP_DATA; do
             grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
           done
