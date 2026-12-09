@@ -1,0 +1,389 @@
+# Phoenix Stage 1+2 — SUSFS v2.3.0 + FinaSU root stack, DEBUG build (camellia)
+#
+# Combined Stage 1+2 of the Voice-A phoenix layering plan, committed as
+# one stack (user decision 2026-12-09: build the full stack now, one
+# phone test, Stage 0 zip as fallback, bisect by stage if it fails).
+#
+# What is in the tree this workflow builds (committed on flyme):
+#   Stage 1: SUSFS v2.3.0 kernel patch applied as files (20 files:
+#     fs/susfs.c + susfs.h/susfs_def.h + 17 hook sites). kernel/sys.c
+#     carries the BPF-exempt spoof precedence (applied choice):
+#     bpfloader/netbpfload/netd/uprobestats always keep the phoenix
+#     5.10.239 release; the SUSFS uname rule applies to everything else.
+#   Stage 2: FinaSU wiring (drivers/Makefile + drivers/Kconfig lines,
+#     camellia_defconfig: EXT4_FS/OVERLAY_FS/KSU/KSU_HOOK_TRACEPOINT/
+#     KSU_SUSFS), the SUSFS reboot dispatch inserted in kernel/reboot.c
+#     (gated by CONFIG_KSU_SUSFS), and finasu-compat-4.14.patch at repo
+#     root (Hizvoice's Voice-A 4.14 compat patch, 37 files / 122 hunks,
+#     verified to apply clean to FinaSU @ fbf8e003; r4 reverts the r3
+#     setresuid guard change and adds the fixes described in the release
+#     notes below). kernel/sys.c also carries the SUSFS inline
+#     setresuid hook (ksu_handle_setresuid call in SYSCALL_DEFINE3
+#     (setresuid), gated CONFIG_KSU_SUSFS; provenance patch
+#     susfs-setresuid-inline-phoenix.patch at repo root).
+#
+# The FinaSU driver itself is cloned at build time (step 5), exactly as
+# Voice-A v2 does: Kbuild derives KSU_VERSION=33174 from the FinaSU
+# repo's own commit count (30000 + 3174), so the driver must keep its
+# own .git; committing driver files into this fork would break the
+# manager version match. The drivers/kernelsu symlink is (re)created in
+# step 5 for the same reason (the commit helper cannot write symlinks).
+#
+# Standing rule (2026-12-09): every kernel build is hosted as a DEBUG
+# build with its full list of changes. Step 11 therefore publishes a
+# GitHub pre-release (tag phoenix-debug-YYYYMMDD-<shortsha>-r<run>)
+# with the zip, its SHA-256, the full change list and a
+# "not yet phone-tested" status. The artifact upload is kept as well.
+#
+# Toolchain stays ZyC Clang 22 (Stage 0/1-proven on this line; Voice-A's
+# r547379 swap is a later one-variable change). Kernel is built from
+# the exact commit that triggered the run ($GITHUB_SHA).
+#
+# Trigger: manual only (workflow_dispatch).
+
+name: Phoenix Stage 5 RAM DEBUG build (SUSFS + FinaSU + RAM pack, camellia)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  FINASU_SHA: fbf8e003d902c43213d435632a22e4fb1a219aeb
+  FINASU_COMMITS: "3174"
+  KSU_VERSION: "33174"
+  KSU_EXPECTED_SIZE2: "0x02cc"
+  KSU_EXPECTED_HASH2: "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"
+  KSU_SECOND_SIGNATURE_RELEASE: "1"
+  CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250928-release/Clang-22.0.0git-20250928.tar.gz
+  AK3_SHA: 880c56adb54d6c46062a2fe4242a81a8f0da4d05
+  ZIP_NAME: AnyKernel3-camellia-PhoenixStage5RAM.zip
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: 1. Install build dependencies
+        run: |
+          set -eo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev libncurses-dev \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            python3 git curl zip unzip cpio rsync
+          nproc
+          df -h .
+
+      - name: 2. Download ZyC Clang 22 (Stage 0-proven toolchain)
+        run: |
+          set -eo pipefail
+          mkdir -p "$HOME/toolchains/ZyC-clang-22.0.0"
+          curl -fsSL "$CLANG_URL" -o /tmp/zyc-clang.tar.gz
+          tar -xzf /tmp/zyc-clang.tar.gz -C "$HOME/toolchains/ZyC-clang-22.0.0"
+          "$HOME/toolchains/ZyC-clang-22.0.0/bin/clang" --version | head -2
+          "$HOME/toolchains/ZyC-clang-22.0.0/bin/clang" --version | grep -q 'clang version 22' || { echo "ERROR: ZyC clang is not version 22"; exit 1; }
+          test -x "$HOME/toolchains/ZyC-clang-22.0.0/bin/ld.lld"
+
+      - name: 3. Clone kernel @ triggering commit
+        run: |
+          set -eo pipefail
+          for attempt in 1 2 3; do
+            rm -rf kernel
+            git init -q kernel
+            git -C kernel remote add origin https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414.git
+            if git -C kernel fetch --depth 1 origin "$GITHUB_SHA"; then
+              break
+            fi
+            echo "fetch attempt $attempt failed, retrying..."
+            sleep 10
+          done
+          git -C kernel rev-parse --verify -q FETCH_HEAD >/dev/null || { echo "ERROR: fetch of $GITHUB_SHA failed after 3 attempts"; exit 1; }
+          git -C kernel checkout -q FETCH_HEAD
+          HEAD_SHA="$(git -C kernel rev-parse HEAD)"
+          echo "kernel HEAD: $HEAD_SHA"
+          [ "$HEAD_SHA" = "$GITHUB_SHA" ] || { echo "ERROR: kernel HEAD is not the triggering commit $GITHUB_SHA"; exit 1; }
+
+      - name: 4. VERIFY (pre-build) — phoenix recipe + Stage 1+2 tree present
+        run: |
+          set -eo pipefail
+          # Phoenix BPF 5.10 feature level (Stage 0 gates, unchanged).
+          for sym in BPF_MAP_TYPE_RINGBUF BPF_PROG_TYPE_STRUCT_OPS BPF_PROG_TYPE_TRACING BPF_PROG_TYPE_EXT; do
+            grep -q "$sym" kernel/include/uapi/linux/bpf.h || { echo "ERROR: $sym missing from bpf.h (not the phoenix BPF level)"; exit 1; }
+          done
+          grep -q '5.10.239' kernel/kernel/sys.c || { echo "ERROR: 5.10.239 spoof missing from kernel/sys.c"; exit 1; }
+          grep -q 'bpfloader' kernel/kernel/sys.c || { echo "ERROR: bpfloader missing from kernel/sys.c spoof"; exit 1; }
+          for sym in BPF BPF_SYSCALL CGROUP_BPF BPF_JIT BPF_EVENTS \
+                     NET_CLS_BPF NET_ACT_BPF LWTUNNEL_BPF NETFILTER_XT_MATCH_BPF \
+                     INET_DIAG INET_TCP_DIAG INET_UDP_DIAG SOCK_CGROUP_DATA; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          grep -q '^CONFIG_TOUCHSCREEN_FTS=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_TOUCHSCREEN_FTS off (Tianma panel driver will not link)"; exit 1; }
+          test -f kernel/drivers/input/touchscreen/mediatek/FT8722/include/firmware/fw_sample.i || { echo "ERROR: fw_sample.i missing (FTS driver will not compile)"; exit 1; }
+          grep -q '^CONFIG_TOUCHSCREEN_NT36672C=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: NT36672C panel driver missing"; exit 1; }
+          echo "phoenix recipe OK (BPF level, 5.10.239 spoof, eBPF defconfig, FTS8722)"
+          # Stage 1 (SUSFS kernel patch applied as files).
+          test -f kernel/fs/susfs.c || { echo "ERROR: fs/susfs.c missing (Stage 1 not in tree)"; exit 1; }
+          test -f kernel/include/linux/susfs.h || { echo "ERROR: include/linux/susfs.h missing"; exit 1; }
+          test -f kernel/include/linux/susfs_def.h || { echo "ERROR: include/linux/susfs_def.h missing"; exit 1; }
+          grep -q 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' kernel/fs/Makefile || { echo "ERROR: susfs.o wiring missing from fs/Makefile"; exit 1; }
+          # sys.c precedence (applied choice): SUSFS spoof present AND
+          # BPF daemons exempt, so bpfloader/netd keep 5.10.239.
+          grep -q 'susfs_spoof_uname' kernel/kernel/sys.c || { echo "ERROR: SUSFS uname spoof missing from kernel/sys.c"; exit 1; }
+          grep -q 'uprobestats' kernel/kernel/sys.c || { echo "ERROR: BPF-daemon exemption missing from kernel/sys.c"; exit 1; }
+          echo "Stage 1 OK (SUSFS files present, sys.c BPF-exempt spoof in place)"
+          # Stage 2 wiring (driver clone itself is step 5).
+          grep -q 'obj-$(CONFIG_KSU) += kernelsu/' kernel/drivers/Makefile || { echo "ERROR: kernelsu wiring missing from drivers/Makefile"; exit 1; }
+          grep -q 'source "drivers/kernelsu/Kconfig"' kernel/drivers/Kconfig || { echo "ERROR: kernelsu Kconfig source missing from drivers/Kconfig"; exit 1; }
+          grep -q '(void)ksu_handle_setresuid(ruid, euid, suid)' kernel/kernel/sys.c || { echo "ERROR: SUSFS inline setresuid hook missing from kernel/sys.c (r4)"; exit 1; }
+          grep -q 'extern int ksu_handle_setresuid' kernel/kernel/sys.c || { echo "ERROR: ksu_handle_setresuid extern missing from kernel/sys.c (r4)"; exit 1; }
+          grep -q 'ksu_handle_sys_reboot' kernel/kernel/reboot.c || { echo "ERROR: SUSFS reboot dispatch missing from kernel/reboot.c"; exit 1; }
+          grep -q 'CONFIG_KSU_SUSFS' kernel/kernel/reboot.c || { echo "ERROR: reboot dispatch not gated by CONFIG_KSU_SUSFS"; exit 1; }
+          for sym in EXT4_FS OVERLAY_FS KSU KSU_HOOK_TRACEPOINT KSU_SUSFS; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KSU_MANUAL_HOOK present (FinaSU has no such symbol)"; exit 1; }
+          test -f kernel/finasu-compat-4.14.patch || { echo "ERROR: finasu-compat-4.14.patch missing at repo root"; exit 1; }
+          echo "Stage 2 wiring OK (drivers, reboot dispatch, defconfig, compat patch present)"
+
+      - name: 5. Clone FinaSU @ pin, apply 4.14 compat patch, link driver
+        run: |
+          set -eo pipefail
+          rm -rf kernel/KernelSU
+          git clone https://github.com/HIZVOICE/FinaSU.git kernel/KernelSU
+          git -C kernel/KernelSU checkout -b build "$FINASU_SHA"
+          COUNT="$(git -C kernel/KernelSU rev-list --count HEAD)"
+          echo "FinaSU commit count: $COUNT (expect $FINASU_COMMITS)"
+          [ "$COUNT" = "$FINASU_COMMITS" ] || { echo "ERROR: commit count mismatch (KSU_VERSION would not be $KSU_VERSION)"; exit 1; }
+          git -C kernel/KernelSU fetch --tags https://github.com/LyraVoid/FinaSU.git || echo "WARNING: tag fetch failed (version-full will read vunknown)"
+          # 4.14 compat patch (Voice-A v2 patch, verified unchanged on
+          # this pin: 37 files / 122 hunks, zero re-anchoring; r4
+          # reverts the r3 setresuid guard change — the dispatcher hook
+          # stays unregistered under CONFIG_KSU_SUSFS and the inline
+          # sys.c call site is the single handler entry — and adds the
+          # lazy SID re-resolve, post-fs-data crowning and NO_SU guard).
+          git -C kernel/KernelSU apply --check "$GITHUB_WORKSPACE/kernel/finasu-compat-4.14.patch"
+          git -C kernel/KernelSU apply "$GITHUB_WORKSPACE/kernel/finasu-compat-4.14.patch"
+          git -C kernel/KernelSU diff --stat | tail -3
+          grep -q 'ksu_call_orig_syscall' kernel/KernelSU/kernel/hook/syscall_hook.h || { echo "ERROR: compat helper ksu_call_orig_syscall missing after patch"; exit 1; }
+          grep -q 'sys_ni_syscall' kernel/KernelSU/kernel/hook/arm64/syscall_hook.c || { echo "ERROR: ni_syscall 4.14 lookup missing after patch"; exit 1; }
+          # r4 gates: dispatcher setresuid hook must stay unregistered
+          # under SUSFS (inline call site is the only entry), and the
+          # three r4 driver fixes must be present.
+          grep -q '#ifndef CONFIG_KSU_SUSFS' kernel/KernelSU/kernel/hook/syscall_hook_manager.c || { echo "ERROR: setresuid dispatcher guard not reverted to CONFIG_KSU_SUSFS (r4)"; exit 1; }
+          ! grep -q '#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE' kernel/KernelSU/kernel/hook/syscall_hook_manager.c || { echo "ERROR: r3 guard change still present (r4 must revert it)"; exit 1; }
+          grep -q 'susfs_resolve_sid_lazy' kernel/KernelSU/kernel/selinux/selinux.c || { echo "ERROR: lazy SID re-resolve missing (r4)"; exit 1; }
+          grep -q 'track_throne(false);' kernel/KernelSU/kernel/runtime/boot_event.c || { echo "ERROR: post-fs-data crowning missing (r4)"; exit 1; }
+          grep -q 'ksu_is_manager_appid_valid()' kernel/KernelSU/kernel/hook/setuid_hook.c || { echo "ERROR: NO_SU guard missing (r4)"; exit 1; }
+          # Driver symlink (commit helper cannot write mode-120000
+          # blobs; recreate exactly as FinaSU setup.sh / Voice-A base).
+          ln -sfn ../KernelSU/kernel kernel/drivers/kernelsu
+          test -L kernel/drivers/kernelsu
+          test -f kernel/drivers/kernelsu/Kconfig
+          echo "FinaSU driver OK (pin $FINASU_SHA, count $COUNT, compat applied, symlink in place)"
+
+      - name: 6. Add swap (runner headroom, best-effort)
+        run: |
+          set -eo pipefail
+          sudo fallocate -l 10G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=10240 || true
+          sudo chmod 600 /swapfile2 || true
+          sudo mkswap /swapfile2 || true
+          sudo swapon /swapfile2 || true
+          free -h
+          swapon --show || true
+
+      - name: 7. Build Image.gz + dtbs (ZyC recipe + FinaSU preinit)
+        run: |
+          set -eo pipefail
+          cd kernel
+          export PATH="$HOME/toolchains/ZyC-clang-22.0.0/bin:$PATH"
+          export CC=clang
+          export LD=ld.lld
+          clang --version | head -1
+          mkdir -p out
+          make O=out ARCH=arm64 camellia_defconfig 2>&1 | tee "$GITHUB_WORKSPACE/defconfig.log"
+          # FinaSU preinit needs installed UAPI headers (Voice-A v2
+          # step 6); KSU_REQUIRE_PREINIT=1 makes a missing header dir a
+          # hard error, so a green build proves preinit is on.
+          make O=out ARCH=arm64 headers_install 2>&1 | tee "$GITHUB_WORKSPACE/headers_install.log"
+          test -f out/usr/include/linux/unistd.h || { echo "ERROR: headers_install did not produce out/usr/include/linux/unistd.h"; exit 1; }
+          make -j"$(nproc --all)" O=out \
+            ARCH=arm64 \
+            CC="clang" \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            KCFLAGS="-Wno-error=default-const-init-var-unsafe" \
+            KSU_REQUIRE_PREINIT=1 \
+            KSU_EXPECTED_SIZE2="$KSU_EXPECTED_SIZE2" \
+            KSU_EXPECTED_HASH2="$KSU_EXPECTED_HASH2" \
+            KSU_SECOND_SIGNATURE_RELEASE=1 \
+            Image.gz dtbs 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          ls -lh out/arch/arm64/boot/Image.gz
+          find out/arch/arm64/boot -name '*.dtb' | head -5 || true
+
+      - name: 8. VERIFY (post-build) — gate, stops the job before packaging on any failure
+        run: |
+          set -eo pipefail
+          grep -F "KernelSU version: $KSU_VERSION" build.log || { echo "ERROR: Kbuild did not report KernelSU version $KSU_VERSION"; exit 1; }
+          echo "built .config eBPF symbols:"
+          grep -E '^#? ?CONFIG_(BPF|BPF_SYSCALL|CGROUP_BPF|BPF_JIT|BPF_JIT_ALWAYS_ON|BPF_EVENTS|NET_CLS_BPF|NET_ACT_BPF|LWTUNNEL|LWTUNNEL_BPF|NETFILTER_XT_MATCH_BPF|INET_DIAG|INET_TCP_DIAG|INET_UDP_DIAG|SOCK_CGROUP_DATA)[= ]' kernel/out/.config || true
+          for sym in BPF BPF_SYSCALL CGROUP_BPF BPF_JIT BPF_EVENTS \
+                     NET_CLS_BPF NET_ACT_BPF LWTUNNEL LWTUNNEL_BPF NETFILTER_XT_MATCH_BPF \
+                     INET_DIAG INET_TCP_DIAG INET_UDP_DIAG SOCK_CGROUP_DATA; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          ! grep -q '^# CONFIG_BPF_JIT_ALWAYS_ON is not set$' kernel/out/.config || { echo "ERROR: CONFIG_BPF_JIT_ALWAYS_ON explicitly off in built .config"; exit 1; }
+          grep -q '^CONFIG_TOUCHSCREEN_FTS=y$' kernel/out/.config || { echo "ERROR: CONFIG_TOUCHSCREEN_FTS off in built .config"; exit 1; }
+          echo ".config phoenix gates OK (eBPF set, FTS8722 on)"
+          # FinaSU + SUSFS gates (SUSFS is live from this stage on).
+          for sym in KSU KSU_HOOK_TRACEPOINT EXT4_FS OVERLAY_FS KALLSYMS_ALL KPROBES \
+                     KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
+                     KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                     KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          ! grep -q '^CONFIG_KSU_HOOK_SUSFS_INLINE=y$' kernel/out/.config || { echo "ERROR: CONFIG_KSU_HOOK_SUSFS_INLINE is on (Tracepoint backend must stay)"; exit 1; }
+          echo ".config FinaSU/SUSFS gates OK (KSU 33174, Tracepoint, SUSFS + 9 sub-options)"
+          # Stage 5 RAM pack gates.
+          for sym in CRYPTO_ZSTD CRYPTO_LZ4HC IOSCHED_BFQ BFQ_GROUP_IOSCHED DEFAULT_BFQ; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage5 CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          grep -q '^CONFIG_DEFAULT_IOSCHED="bfq"$' kernel/out/.config || { echo "ERROR: default iosched is not bfq"; exit 1; }
+          grep -q 'default_compressor = "lz4"' kernel/drivers/block/zram/zram_drv.c || { echo "ERROR: zram default compressor is not lz4"; exit 1; }
+          grep -q 'int vm_swappiness = 100;' kernel/mm/vmscan.c || { echo "ERROR: vm_swappiness default != 100"; exit 1; }
+          grep -q 'int watermark_scale_factor = 30;' kernel/mm/page_alloc.c || { echo "ERROR: watermark_scale_factor != 30"; exit 1; }
+          grep -q 'int dirty_background_ratio = 5;' kernel/mm/page-writeback.c || { echo "ERROR: dirty_background_ratio != 5"; exit 1; }
+          grep -q 'int vm_dirty_ratio = 10;' kernel/mm/page-writeback.c || { echo "ERROR: vm_dirty_ratio != 10"; exit 1; }
+          grep -q 'sysctl_vfs_cache_pressure __read_mostly = 50;' kernel/fs/dcache.c || { echo "ERROR: vfs_cache_pressure != 50"; exit 1; }
+          echo ".config Stage 5 RAM gates OK (zstd/lz4hc, BFQ default, VM defaults)"
+          python3 - <<'PYEOF'
+          import re, zlib
+          p = "kernel/out/arch/arm64/boot/Image.gz"
+          data = open(p, "rb").read()
+          print(f"Image.gz size: {len(data)} bytes")
+          assert len(data) > 5_000_000, "Image.gz suspiciously small"
+          d = zlib.decompressobj(31)
+          raw = d.decompress(data)
+          m = re.search(rb"Linux version [ -~]{10,140}", raw)
+          assert m, "kernel banner not found in decompressed image"
+          banner = m.group(0).decode()
+          print("banner:", banner)
+          assert "4.14.357-openela-rc1" in banner, "banner mismatch: wrong base"
+          assert b"5.10.239" in raw, "5.10.239 spoof string not in image"
+          ksu = raw.count(b"KernelSU")
+          print("KernelSU string hits:", ksu)
+          assert ksu > 100, "too few KernelSU strings (driver did not build in)"
+          susfs = raw.count(b"SUSFS")
+          print("SUSFS string hits:", susfs)
+          assert susfs > 0, "no SUSFS strings in the image (SUSFS did not build in)"
+          print("ALL IMAGE CHECKS PASSED")
+          PYEOF
+
+      - name: 9. Package AnyKernel3 zip (Addster09 AK3, as upstream)
+        run: |
+          set -eo pipefail
+          git clone https://github.com/Addster09/AnyKernel3.git AnyKernel3
+          git -C AnyKernel3 checkout "$AK3_SHA"
+          cp kernel/out/arch/arm64/boot/Image.gz AnyKernel3/
+          (cd AnyKernel3 && zip -r9 "../$ZIP_NAME" . -x '*.git*' README.md '*placeholder')
+          unzip -l "$ZIP_NAME"
+          sha256sum "$ZIP_NAME" | tee "$ZIP_NAME.sha256"
+          ls -lh "$ZIP_NAME"
+
+      - name: 10. Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: |
+            ${{ env.ZIP_NAME }}
+            ${{ env.ZIP_NAME }}.sha256
+          if-no-files-found: error
+
+      - name: "11. Publish DEBUG pre-release (standing rule: every build hosted with full changes)"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          SHORT_SHA="$(git -C kernel rev-parse --short=8 HEAD)"
+          TAG="phoenix-debug-$(date -u +%Y%m%d)-${SHORT_SHA}-s5ram"
+          ZIP_SHA256="$(cut -d' ' -f1 "$ZIP_NAME.sha256")"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          cat > release-notes.md <<EOF
+          ## DEBUG BUILD — not yet phone-tested
+
+          Phoenix Stage 5 RAM pack build for camellia (Redmi Note 10 5G), on the phone-proven Stage 1+2 r4 root stack (e56b3304). This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback if it fails to boot: the Stage 0 zip (AnyKernel3-camellia-PhoenixStage0.zip, run 48263679987).
+
+          **Stage 5 RAM pack (this build):** ZRAM default compressor lzo -> lz4 (better ratio at similar speed on MT6833) with CRYPTO_ZSTD + CRYPTO_LZ4HC enabled for userspace selection; VM defaults tuned for app retention: vm_swappiness 60 -> 100 (prefer zram compression over dropping file cache), watermark_scale_factor 10 -> 30 (earlier background reclaim, less direct-reclaim jank), dirty_background_ratio 10 -> 5 and vm_dirty_ratio 20 -> 10 (smoother UFS writeback), vfs_cache_pressure 100 -> 50 (retain dentries/inodes for faster app relaunch); BFQ I/O scheduler enabled and made default (latency under load on UFS). Root stack unchanged from r4 (phone-proven Working). Fallback: r4 zip (phoenix-debug-20261209-e56b3304-r4).
+
+          - Zip: \`$ZIP_NAME\`
+          - SHA-256: \`$ZIP_SHA256\`
+          - Kernel commit: \`$GITHUB_SHA\` (phoenix base: aLpHa-Git-69 flyme @ a61b2f5c + Stage 0 fixes, tree pin 295d5a86)
+          - Toolchain: ZyC Clang 22.0.0git-20250928 (LLVM=1, upstream build.sh recipe)
+          - Build run: $RUN_URL
+
+          ### Full list of changes in this build
+
+          Phoenix base (Stage 0, already in the tree):
+          - BPF-5.10 backport merge (ba9c8b96) + eBPF defconfig set + 5.10.239 uname spoof for bpfloader/netbpfload/netd (Android 17 BPF gate recipe)
+          - Stage 0 fix 1 (156c1927): restored stock 0-byte fw_sample.i so the FTS8722 (Tianma 90Hz) touch driver compiles
+          - Stage 0 fix 2 (295d5a86): CONFIG_LWTUNNEL=y so CONFIG_LWTUNNEL_BPF actually takes effect
+
+          Stage 1 (new in this build):
+          - SUSFS v2.3.0 kernel patch applied (20 files: fs/susfs.c, include/linux/susfs.h, susfs_def.h + 17 hook sites; 100/102 hunks unchanged from Voice-A's camellia patch, 2 re-anchored: fs/namei.c vfs_open context, kernel/sys.c newuname)
+          - kernel/sys.c spoof precedence (applied choice): BPF daemons (bpfloader/netbpfload/netd/uprobestats) always keep 5.10.239; the SUSFS uname rule applies to everything else
+
+          Stage 2 (new in this build):
+          - FinaSU root driver @ fbf8e003 (v1.5.0, KSU_VERSION 33174), Tracepoint hook backend, manager signature slot 2 (FinaSU v1.5.0 manager APK)
+          - Hizvoice 4.14 compat patch (finasu-compat-4.14.patch: 37 files / 122 hunks — direct-args syscall hooks, ksu_call_orig_syscall, PT_REAL_REGS <4.17 gate, sys_ni_syscall lookup, preinit clone3->clone, SELinux policy ports; phoenix amendments: LSM hlist layer forced (phoenix LSM is the 5.1+ hlist form backported with BPF-5.10), selinux_cred()/selinux_inode() blob offsets via objsec.h, seccomp cache ops no-oped below 5.9; r4: r3 guard change reverted (dispatcher setresuid hook unregistered under CONFIG_KSU_SUSFS; inline sys.c call site instead), lazy zygote/zygote_next SID re-resolve, deterministic post-fs-data crowning, NO_SU guard while uncrowned)
+          - SUSFS reboot dispatch inserted in kernel/reboot.c (gated by CONFIG_KSU_SUSFS; phoenix had no pre-existing KSU hook to re-gate)
+          - Driver wiring: drivers/Makefile + drivers/Kconfig kernelsu lines; defconfig adds CONFIG_EXT4_FS, CONFIG_OVERLAY_FS, CONFIG_KSU, CONFIG_KSU_HOOK_TRACEPOINT, CONFIG_KSU_SUSFS (SUSFS sub-options default on)
+          - SUSFS is live in this build (Stage 1 alone was inert): sus_path, sus_mount, sus_kstat, spoof_uname, cmdline spoof, open_redirect, sus_map, symbol hiding, SELinux hide
+
+          ### Phone test (pending — this build is not phone-tested yet)
+
+          - [ ] Back up current boot image; verify zip SHA-256; flash; boots to Android
+          - [ ] Root regression check: FinaSU manager still Working, root grants + modules fine (RAM pack must not break the r4 root pass)
+          - [ ] RAM pack: record BEFORE/AFTER per STAGE5-PREP measurement protocol — app retention count (open 12 apps, return to first 5), cold-start times (3 apps x3), /proc/meminfo + /sys/block/zram0/mm_stat + comp_algorithm shows lz4, jank observation in launcher/recents
+          - [ ] Module install + reboot; module active
+          - [ ] SUSFS: sus_path hide, sus_kstat spoof, uname spoof (apps), /proc/cmdline spoof, kallsyms symbol hiding
+          - [ ] SELinux hide: registration in dmesg, no avc denials storm, enforcing still on
+          - [ ] Android 17 BPF gate (A17 ROM): bpfloader/netd load BPF cleanly, networking works, uname for netd still 5.10.239 even with a SUSFS uname rule set
+          - [ ] Regressions: 60/90Hz switching, touch after wake, fingerprint, cameras, audio/mic, telephony/data/Wi-Fi/BT, charging, idle drain
+          - [ ] On failure: capture last_kmsg/ramoops + dmesg, restore Stage 0 zip, bisect Stage 1 vs Stage 2
+          EOF
+          # This fork's Actions token can upload release assets but is
+          # refused release creation (403 "Resource not accessible by
+          # integration"), so the release is normally pre-created via the
+          # PAT helper and this step uploads to it. Try create first so
+          # the workflow still works standalone where creation is allowed.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG pre-created - uploading assets"
+            gh release upload "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          elif gh release create "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
+              --prerelease \
+              --title "Phoenix Stage 1+2 DEBUG build ${SHORT_SHA} r4 — inline setresuid hook, NOT phone-tested yet" \
+              --notes-file release-notes.md; then
+            echo "Created and published debug pre-release: $TAG"
+          else
+            echo "Release $TAG does not exist and creation was refused." >&2
+            echo "Pre-create it with the PAT helper (create-release), then re-run this job or upload the artifact manually." >&2
+            exit 1
+          fi
+          echo "Published debug pre-release: $TAG"
+          echo "### Debug pre-release: $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 12. Upload build logs on failure (diagnosis survives the run)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage2-failure-logs
+          path: |
+            build.log
+            defconfig.log
+            headers_install.log
+          if-no-files-found: ignore
