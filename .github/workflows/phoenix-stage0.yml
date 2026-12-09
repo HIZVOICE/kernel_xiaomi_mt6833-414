@@ -112,6 +112,21 @@ jobs:
           done
           echo "defconfig eBPF set OK (13 symbols; BPF_JIT_ALWAYS_ON left to Kconfig default)"
 
+      - name: 4b. Add swap (runner headroom)
+        run: |
+          set -eo pipefail
+          # Run 48248577299 died mid-build with "hosted runner lost
+          # communication" — the runner was starved/killed, not a compile
+          # error. A swapfile gives the parallel build headroom; ccache
+          # is dropped below for the same reason (no cache persists
+          # between CI runs, so it only adds overhead here — upstream
+          # uses it locally where the cache survives).
+          sudo fallocate -l 10G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=10240
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+
       - name: 5. Build Image.gz + dtbs (upstream build.sh recipe)
         run: |
           set -eo pipefail
@@ -124,7 +139,7 @@ jobs:
           make O=out ARCH=arm64 camellia_defconfig 2>&1 | tee "$GITHUB_WORKSPACE/defconfig.log"
           make -j"$(nproc --all)" O=out \
             ARCH=arm64 \
-            CC="ccache clang" \
+            CC="clang" \
             LLVM=1 \
             LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- \
@@ -178,3 +193,13 @@ jobs:
           name: ${{ env.ZIP_NAME }}
           path: ${{ env.ZIP_NAME }}
           if-no-files-found: error
+
+      - name: 9. Upload build logs on failure (diagnosis survives the run)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage0-failure-logs
+          path: |
+            build.log
+            defconfig.log
+          if-no-files-found: ignore
