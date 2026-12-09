@@ -20,12 +20,14 @@
 #
 # Pins:
 #   kernel: HIZVOICE/kernel_xiaomi_mt6833-414 flyme
-#           @ 041fe4cdcd4479f4dc5c82210b34312ca8b266c3
-#           (upstream a61b2f5c + defconfig FTS8722 fix: the upstream
-#           defconfig enables a touchscreen driver whose firmware
-#           include is not in the tree, so the base as published does
-#           not compile; run 48255965307 found it. The fix is our
-#           first commit on the phoenix line.)
+#           @ 156c1927c019c2b7cefbf899d24705c64613394a
+#           (upstream a61b2f5c + FTS8722 restore: the base as
+#           published does not compile because the phoenix import
+#           lost stock's 0-byte FT8722/include/firmware/fw_sample.i
+#           (run 48255965307). FT8722 is a real camellia panel
+#           variant — its Tianma panel driver calls FTS hooks
+#           unconditionally — so the fix restores the stock file
+#           rather than dropping the driver.)
 #   clang:  ZyCromerZ Clang 22.0.0git-20250928-release (upstream URL)
 #   ak3:    Addster09/AnyKernel3 main
 #           @ 880c56adb54d6c46062a2fe4242a81a8f0da4d05
@@ -41,7 +43,7 @@ permissions:
   contents: read
 
 env:
-  KERNEL_SHA: 041fe4cdcd4479f4dc5c82210b34312ca8b266c3
+  KERNEL_SHA: 156c1927c019c2b7cefbf899d24705c64613394a
   CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250928-release/Clang-22.0.0git-20250928.tar.gz
   AK3_SHA: 880c56adb54d6c46062a2fe4242a81a8f0da4d05
   ZIP_NAME: AnyKernel3-camellia-PhoenixStage0.zip
@@ -116,11 +118,14 @@ jobs:
             grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
           done
           echo "defconfig eBPF set OK (13 symbols; BPF_JIT_ALWAYS_ON left to Kconfig default)"
-          # FTS8722 must stay off: its firmware include is not in the
-          # tree (run 48255965307). Camellia panels are NT36672C/GT98xx.
-          ! grep -q '^CONFIG_TOUCHSCREEN_FTS=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_TOUCHSCREEN_FTS re-enabled (firmware include missing)"; exit 1; }
+          # FTS8722 is a real camellia panel variant (Tianma 90Hz);
+          # its panel driver calls FTS hooks unconditionally, so FTS
+          # must be on AND stock's fw_sample.i present (runs
+          # 48255965307 / 48257345666 found both failure modes).
+          grep -q '^CONFIG_TOUCHSCREEN_FTS=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_TOUCHSCREEN_FTS off (Tianma panel driver will not link)"; exit 1; }
+          test -f kernel/drivers/input/touchscreen/mediatek/FT8722/include/firmware/fw_sample.i || { echo "ERROR: fw_sample.i missing (FTS driver will not compile)"; exit 1; }
           grep -q '^CONFIG_TOUCHSCREEN_NT36672C=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: NT36672C panel driver missing"; exit 1; }
-          echo "touchscreen config OK (FTS8722 off, NT36672C on)"
+          echo "touchscreen config OK (FTS8722 on with fw_sample.i, NT36672C on)"
 
       - name: 4b. Add swap (runner headroom)
         run: |
