@@ -88,9 +88,8 @@ jobs:
           TAG="phoenix-debug-20261209-295d5a86"
           ZIP="${{ steps.zip.outputs.path }}"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $TAG already exists - refreshing asset and notes"
+            echo "Release $TAG already exists - uploading asset"
             gh release upload "$TAG" "$ZIP" --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md --prerelease
           else
             gh release create "$TAG" "$ZIP" \
               --repo "$GITHUB_REPOSITORY" \
