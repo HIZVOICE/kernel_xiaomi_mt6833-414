@@ -28,7 +28,7 @@ jobs:
         id: zip
         run: |
           set -euo pipefail
-          ZIP="$(find stage0-artifact -name 'AnyKernel3-camellia-PhoenixStage0.zip' | head -n 1)"
+          ZIP="$(find stage0-artifact -type f -name 'AnyKernel3-camellia-PhoenixStage0.zip' | head -n 1)"
           if [ -z "$ZIP" ]; then
             echo "Stage 0 zip not found in downloaded artifact:" >&2
             find stage0-artifact -type f >&2
