@@ -249,7 +249,7 @@ jobs:
           ! grep -q '^CONFIG_KSU_HOOK_SUSFS_INLINE=y$' kernel/out/.config || { echo "ERROR: CONFIG_KSU_HOOK_SUSFS_INLINE is on (Tracepoint backend must stay)"; exit 1; }
           echo ".config FinaSU/SUSFS gates OK (KSU 33174, Tracepoint, SUSFS + 9 sub-options)"
           # Stage 5 RAM pack gates.
-          for sym in CRYPTO_ZSTD CRYPTO_LZ4HC IOSCHED_BFQ BFQ_GROUP_IOSCHED DEFAULT_BFQ; do
+          for sym in CRYPTO_ZSTD IOSCHED_BFQ BFQ_GROUP_IOSCHED DEFAULT_BFQ; do
             grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage5 CONFIG_${sym} off in built .config"; exit 1; }
           done
           grep -q '^CONFIG_DEFAULT_IOSCHED="bfq"$' kernel/out/.config || { echo "ERROR: default iosched is not bfq"; exit 1; }
@@ -317,7 +317,7 @@ jobs:
 
           Phoenix Stage 5 RAM pack build for camellia (Redmi Note 10 5G), on the phone-proven Stage 1+2 r4 root stack (e56b3304). This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback if it fails to boot: the Stage 0 zip (AnyKernel3-camellia-PhoenixStage0.zip, run 48263679987).
 
-          **Stage 5 RAM pack (this build):** ZRAM default compressor lzo -> lz4 (better ratio at similar speed on MT6833) with CRYPTO_ZSTD + CRYPTO_LZ4HC enabled for userspace selection; VM defaults tuned for app retention: vm_swappiness 60 -> 100 (prefer zram compression over dropping file cache), watermark_scale_factor 10 -> 30 (earlier background reclaim, less direct-reclaim jank), dirty_background_ratio 10 -> 5 and vm_dirty_ratio 20 -> 10 (smoother UFS writeback), vfs_cache_pressure 100 -> 50 (retain dentries/inodes for faster app relaunch); BFQ I/O scheduler enabled and made default (latency under load on UFS). Root stack unchanged from r4 (phone-proven Working). Fallback: r4 zip (phoenix-debug-20261209-e56b3304-r4).
+          **Stage 5 RAM pack (this build):** ZRAM default compressor lzo -> lz4 (better ratio at similar speed on MT6833) with CRYPTO_ZSTD enabled (CRYPTO_LZ4HC dropped: this tree's lz4hc crypto wrapper does not compile) for userspace selection; VM defaults tuned for app retention: vm_swappiness 60 -> 100 (prefer zram compression over dropping file cache), watermark_scale_factor 10 -> 30 (earlier background reclaim, less direct-reclaim jank), dirty_background_ratio 10 -> 5 and vm_dirty_ratio 20 -> 10 (smoother UFS writeback), vfs_cache_pressure 100 -> 50 (retain dentries/inodes for faster app relaunch); BFQ I/O scheduler enabled and made default (latency under load on UFS). Root stack unchanged from r4 (phone-proven Working). Fallback: r4 zip (phoenix-debug-20261209-e56b3304-r4).
 
           - Zip: \`$ZIP_NAME\`
           - SHA-256: \`$ZIP_SHA256\`
