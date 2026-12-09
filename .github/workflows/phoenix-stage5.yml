@@ -249,10 +249,10 @@ jobs:
           ! grep -q '^CONFIG_KSU_HOOK_SUSFS_INLINE=y$' kernel/out/.config || { echo "ERROR: CONFIG_KSU_HOOK_SUSFS_INLINE is on (Tracepoint backend must stay)"; exit 1; }
           echo ".config FinaSU/SUSFS gates OK (KSU 33174, Tracepoint, SUSFS + 9 sub-options)"
           # Stage 5 RAM pack gates.
-          for sym in CRYPTO_ZSTD IOSCHED_BFQ BFQ_GROUP_IOSCHED DEFAULT_BFQ; do
+          for sym in CRYPTO_ZSTD IOSCHED_BFQ BFQ_GROUP_IOSCHED; do
             grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage5 CONFIG_${sym} off in built .config"; exit 1; }
           done
-          grep -q '^CONFIG_DEFAULT_IOSCHED="bfq"$' kernel/out/.config || { echo "ERROR: default iosched is not bfq"; exit 1; }
+          grep -q 'elevator_get(q, "bfq", false)' kernel/block/elevator.c || { echo "ERROR: BFQ mq default missing in elevator.c"; exit 1; }
           grep -q 'default_compressor = "lz4"' kernel/drivers/block/zram/zram_drv.c || { echo "ERROR: zram default compressor is not lz4"; exit 1; }
           grep -q 'int vm_swappiness = 100;' kernel/mm/vmscan.c || { echo "ERROR: vm_swappiness default != 100"; exit 1; }
           grep -q 'int watermark_scale_factor = 30;' kernel/mm/page_alloc.c || { echo "ERROR: watermark_scale_factor != 30"; exit 1; }

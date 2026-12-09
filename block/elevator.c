@@ -235,8 +235,16 @@ int elevator_init(struct request_queue *q, char *name)
 		 * to "none".
 		 */
 		if (q->mq_ops) {
-			if (q->nr_hw_queues == 1)
+			if (q->nr_hw_queues == 1) {
+#ifdef CONFIG_IOSCHED_BFQ
+				/* Stage 5 RAM pack: BFQ default for
+				 * single-queue blk-mq devices (UFS);
+				 * falls back to mq-deadline. */
+				e = elevator_get(q, "bfq", false);
+				if (!e)
+#endif
 				e = elevator_get(q, "mq-deadline", false);
+			}
 			if (!e)
 				return 0;
 		} else
