@@ -1,0 +1,175 @@
+# Phoenix Stage 0 — prove the base (camellia, 4.14.357-openela-rc1)
+#
+# Stage 0 of the Voice-A phoenix layering plan: build the forked phoenix
+# base EXACTLY as upstream builds it, with upstream's own toolchain, and
+# nothing of ours on top yet. One variable at a time: if this build or
+# its phone test fails, the fault is in the base or the toolchain, not
+# in a layer we added. Toolchain swap to Voice-A's AOSP clang r547379 is
+# a later, separate stage.
+#
+# Mirrors upstream build.sh (aLpHa-Git-69/kernel_xiaomi_mt6833 @ flyme):
+#   ZyC Clang 22.0.0git-20250928, CC=clang LD=ld.lld, LLVM=1 LLVM_IAS=1,
+#   CROSS_COMPILE=aarch64-linux-gnu-, CROSS_COMPILE_ARM32=arm-linux-gnueabi-,
+#   KCFLAGS=-Wno-error=default-const-init-var-unsafe, Image.gz + dtbs,
+#   packaged with Addster09/AnyKernel3 (Image.gz only, as upstream does).
+#
+# Added on top of build.sh (build harness only, no tree changes):
+#   pinned SHAs, a VERIFY gate (BPF feature level, defconfig eBPF set,
+#   uname spoof, image banner), artifact upload. No release: Stage 0
+#   output is a phone-test artifact, not a public build.
+#
+# Pins:
+#   kernel: HIZVOICE/kernel_xiaomi_mt6833-414 flyme
+#           @ a61b2f5c94cf487634e043605d7025ab6ec9d133
+#   clang:  ZyCromerZ Clang 22.0.0git-20250928-release (upstream URL)
+#   ak3:    Addster09/AnyKernel3 main
+#           @ 880c56adb54d6c46062a2fe4242a81a8f0da4d05
+#
+# Trigger: manual only (workflow_dispatch).
+
+name: Phoenix Stage 0 (base proof, camellia)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  KERNEL_SHA: a61b2f5c94cf487634e043605d7025ab6ec9d133
+  CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250928-release/Clang-22.0.0git-20250928.tar.gz
+  AK3_SHA: 880c56adb54d6c46062a2fe4242a81a8f0da4d05
+  ZIP_NAME: AnyKernel3-camellia-PhoenixStage0.zip
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: 1. Install build dependencies
+        run: |
+          set -eo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev libncurses-dev \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            ccache python3 git curl zip unzip cpio rsync
+          nproc
+          df -h .
+
+      - name: 2. Download ZyC Clang 22 (upstream toolchain)
+        run: |
+          set -eo pipefail
+          mkdir -p "$HOME/toolchains/ZyC-clang-22.0.0"
+          curl -fsSL "$CLANG_URL" -o /tmp/zyc-clang.tar.gz
+          tar -xzf /tmp/zyc-clang.tar.gz -C "$HOME/toolchains/ZyC-clang-22.0.0"
+          "$HOME/toolchains/ZyC-clang-22.0.0/bin/clang" --version | head -2
+          "$HOME/toolchains/ZyC-clang-22.0.0/bin/clang" --version | grep -q 'clang version 22' || { echo "ERROR: ZyC clang is not version 22"; exit 1; }
+          test -x "$HOME/toolchains/ZyC-clang-22.0.0/bin/ld.lld"
+
+      - name: 3. Clone kernel @ pinned SHA
+        run: |
+          set -eo pipefail
+          for attempt in 1 2 3; do
+            rm -rf kernel
+            git init -q kernel
+            git -C kernel remote add origin https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414.git
+            if git -C kernel fetch --depth 1 origin "$KERNEL_SHA"; then
+              break
+            fi
+            echo "fetch attempt $attempt failed, retrying..."
+            sleep 10
+          done
+          git -C kernel rev-parse --verify -q FETCH_HEAD >/dev/null || { echo "ERROR: fetch of $KERNEL_SHA failed after 3 attempts"; exit 1; }
+          git -C kernel checkout -q FETCH_HEAD
+          HEAD_SHA="$(git -C kernel rev-parse HEAD)"
+          echo "kernel HEAD: $HEAD_SHA"
+          [ "$HEAD_SHA" = "$KERNEL_SHA" ] || { echo "ERROR: kernel HEAD is not the pinned $KERNEL_SHA"; exit 1; }
+
+      - name: 4. VERIFY (pre-build) — phoenix recipe present in tree
+        run: |
+          set -eo pipefail
+          # BPF 5.10 feature level: the prog/map types Android 17's
+          # bpfloader needs. Absence here means the wrong base.
+          for sym in BPF_MAP_TYPE_RINGBUF BPF_PROG_TYPE_STRUCT_OPS BPF_PROG_TYPE_TRACING BPF_PROG_TYPE_EXT; do
+            grep -q "$sym" kernel/include/uapi/linux/bpf.h || { echo "ERROR: $sym missing from bpf.h (not the phoenix BPF level)"; exit 1; }
+          done
+          echo "bpf.h feature level OK (ringbuf/struct_ops/tracing/ext present)"
+          # uname spoof: 5.10.239 for the BPF daemons
+          grep -q '5.10.239' kernel/kernel/sys.c || { echo "ERROR: 5.10.239 spoof missing from kernel/sys.c"; exit 1; }
+          grep -q 'bpfloader' kernel/kernel/sys.c || { echo "ERROR: bpfloader missing from kernel/sys.c spoof"; exit 1; }
+          echo "uname spoof OK (5.10.239, bpfloader listed)"
+          # Android 17 eBPF defconfig set (core + the 8 phoenix symbols)
+          for sym in BPF BPF_SYSCALL CGROUP_BPF BPF_JIT BPF_JIT_ALWAYS_ON BPF_EVENTS \
+                     NET_CLS_BPF NET_ACT_BPF LWTUNNEL_BPF NETFILTER_XT_MATCH_BPF \
+                     INET_DIAG INET_TCP_DIAG INET_UDP_DIAG SOCK_CGROUP_DATA; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          echo "defconfig eBPF set OK (14 symbols)"
+
+      - name: 5. Build Image.gz + dtbs (upstream build.sh recipe)
+        run: |
+          set -eo pipefail
+          cd kernel
+          export PATH="$HOME/toolchains/ZyC-clang-22.0.0/bin:$PATH"
+          export CC=clang
+          export LD=ld.lld
+          clang --version | head -1
+          mkdir -p out
+          make O=out ARCH=arm64 camellia_defconfig 2>&1 | tee "$GITHUB_WORKSPACE/defconfig.log"
+          make -j"$(nproc --all)" O=out \
+            ARCH=arm64 \
+            CC="ccache clang" \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            KCFLAGS="-Wno-error=default-const-init-var-unsafe" \
+            Image.gz dtbs 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          ls -lh out/arch/arm64/boot/Image.gz
+          ls out/arch/arm64/boot/dts/mediatek/*.dtb | head -5
+
+      - name: 6. VERIFY (post-build) — gate, stops the job before packaging on any failure
+        run: |
+          set -eo pipefail
+          for sym in BPF BPF_SYSCALL CGROUP_BPF BPF_JIT BPF_EVENTS \
+                     NET_CLS_BPF NET_ACT_BPF LWTUNNEL_BPF NETFILTER_XT_MATCH_BPF \
+                     INET_DIAG INET_TCP_DIAG INET_UDP_DIAG SOCK_CGROUP_DATA; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          echo ".config eBPF gates OK"
+          python3 - <<'PYEOF'
+          import re, zlib
+          p = "kernel/out/arch/arm64/boot/Image.gz"
+          data = open(p, "rb").read()
+          print(f"Image.gz size: {len(data)} bytes")
+          assert len(data) > 5_000_000, "Image.gz suspiciously small"
+          d = zlib.decompressobj(31)
+          raw = d.decompress(data)
+          m = re.search(rb"Linux version [ -~]{10,140}", raw)
+          assert m, "kernel banner not found in decompressed image"
+          banner = m.group(0).decode()
+          print("banner:", banner)
+          assert "4.14.357-openela-rc1" in banner, "banner mismatch: wrong base"
+          assert b"5.10.239" in raw, "5.10.239 spoof string not in image"
+          print("ALL IMAGE CHECKS PASSED")
+          PYEOF
+
+      - name: 7. Package AnyKernel3 zip (Addster09 AK3, as upstream)
+        run: |
+          set -eo pipefail
+          git clone https://github.com/Addster09/AnyKernel3.git AnyKernel3
+          git -C AnyKernel3 checkout "$AK3_SHA"
+          cp kernel/out/arch/arm64/boot/Image.gz AnyKernel3/
+          (cd AnyKernel3 && zip -r9 "../$ZIP_NAME" . -x '*.git*' README.md '*placeholder')
+          unzip -l "$ZIP_NAME"
+          sha256sum "$ZIP_NAME"
+          ls -lh "$ZIP_NAME"
+
+      - name: 8. Upload artifact (Stage 0 = phone-test artifact, no release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: ${{ env.ZIP_NAME }}
+          if-no-files-found: error
