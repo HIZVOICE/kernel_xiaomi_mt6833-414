@@ -14,8 +14,9 @@
 #     camellia_defconfig: EXT4_FS/OVERLAY_FS/KSU/KSU_HOOK_TRACEPOINT/
 #     KSU_SUSFS), the SUSFS reboot dispatch inserted in kernel/reboot.c
 #     (gated by CONFIG_KSU_SUSFS), and finasu-compat-4.14.patch at repo
-#     root (Hizvoice's Voice-A 4.14 compat patch, 33 files / 112 hunks,
-#     verified to apply unchanged to FinaSU @ fbf8e003).
+#     root (Hizvoice's Voice-A 4.14 compat patch, 34 files / 117 hunks,
+#     verified to apply clean to FinaSU @ fbf8e003; r3 adds the
+#     setresuid-guard fix described in the release notes below).
 #
 # The FinaSU driver itself is cloned at build time (step 5), exactly as
 # Voice-A v2 does: Kbuild derives KSU_VERSION=33174 from the FinaSU
@@ -152,7 +153,8 @@ jobs:
           [ "$COUNT" = "$FINASU_COMMITS" ] || { echo "ERROR: commit count mismatch (KSU_VERSION would not be $KSU_VERSION)"; exit 1; }
           git -C kernel/KernelSU fetch --tags https://github.com/LyraVoid/FinaSU.git || echo "WARNING: tag fetch failed (version-full will read vunknown)"
           # 4.14 compat patch (Voice-A v2 patch, verified unchanged on
-          # this pin: 33 files / 112 hunks, zero re-anchoring).
+          # this pin: 34 files / 117 hunks, zero re-anchoring; r3 adds
+          # the setresuid-guard fix in syscall_hook_manager.c).
           git -C kernel/KernelSU apply --check "$GITHUB_WORKSPACE/kernel/finasu-compat-4.14.patch"
           git -C kernel/KernelSU apply "$GITHUB_WORKSPACE/kernel/finasu-compat-4.14.patch"
           git -C kernel/KernelSU diff --stat | tail -3
@@ -284,7 +286,9 @@ jobs:
           cat > release-notes.md <<EOF
           ## DEBUG BUILD — not yet phone-tested
 
-          Phoenix Stage 1+2 stack build for camellia (Redmi Note 10 5G). This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback if it fails to boot: the Stage 0 zip (AnyKernel3-camellia-PhoenixStage0.zip, run 48263679987).
+          Phoenix Stage 1+2 stack build for camellia (Redmi Note 10 5G), r3. This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback if it fails to boot: the Stage 0 zip (AnyKernel3-camellia-PhoenixStage0.zip, run 48263679987).
+
+          **r3 fix (this build):** the r2 build (7f7bdb9d) booted on the phone with SUSFS working, but the FinaSU manager showed Unsupported and root grants did not work. Cause: FinaSU registers its setresuid dispatcher hook only `#ifndef CONFIG_KSU_SUSFS`, expecting the SUSFS kernel patch to call `ksu_handle_setresuid()` — the camellia SUSFS patch has no such call site, so the manager process never received its `[ksu_driver]` fd. r3 changes both guards (register + unregister, `kernel/hook/syscall_hook_manager.c`) to `#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE`, so the tracepoint backend registers the setresuid hook with SUSFS on and the manager fd installs at app specialization. Nothing else changed.
 
           - Zip: \`$ZIP_NAME\`
           - SHA-256: \`$ZIP_SHA256\`
@@ -305,7 +309,7 @@ jobs:
 
           Stage 2 (new in this build):
           - FinaSU root driver @ fbf8e003 (v1.5.0, KSU_VERSION 33174), Tracepoint hook backend, manager signature slot 2 (FinaSU v1.5.0 manager APK)
-          - Hizvoice 4.14 compat patch (finasu-compat-4.14.patch: 33 files / 115 hunks — direct-args syscall hooks, ksu_call_orig_syscall, PT_REAL_REGS <4.17 gate, sys_ni_syscall lookup, preinit clone3->clone, SELinux policy ports; phoenix amendments: LSM hlist layer forced (phoenix LSM is the 5.1+ hlist form backported with BPF-5.10), selinux_cred()/selinux_inode() blob offsets via objsec.h, seccomp cache ops no-oped below 5.9)
+          - Hizvoice 4.14 compat patch (finasu-compat-4.14.patch: 34 files / 117 hunks — direct-args syscall hooks, ksu_call_orig_syscall, PT_REAL_REGS <4.17 gate, sys_ni_syscall lookup, preinit clone3->clone, SELinux policy ports; phoenix amendments: LSM hlist layer forced (phoenix LSM is the 5.1+ hlist form backported with BPF-5.10), selinux_cred()/selinux_inode() blob offsets via objsec.h, seccomp cache ops no-oped below 5.9; r3: setresuid hook guards changed from CONFIG_KSU_SUSFS to CONFIG_KSU_HOOK_SUSFS_INLINE so the manager driver fd installs with SUSFS on)
           - SUSFS reboot dispatch inserted in kernel/reboot.c (gated by CONFIG_KSU_SUSFS; phoenix had no pre-existing KSU hook to re-gate)
           - Driver wiring: drivers/Makefile + drivers/Kconfig kernelsu lines; defconfig adds CONFIG_EXT4_FS, CONFIG_OVERLAY_FS, CONFIG_KSU, CONFIG_KSU_HOOK_TRACEPOINT, CONFIG_KSU_SUSFS (SUSFS sub-options default on)
           - SUSFS is live in this build (Stage 1 alone was inert): sus_path, sus_mount, sus_kstat, spoof_uname, cmdline spoof, open_redirect, sus_map, symbol hiding, SELinux hide
@@ -313,7 +317,7 @@ jobs:
           ### Phone test (pending — this build is not phone-tested yet)
 
           - [ ] Back up current boot image; verify zip SHA-256; flash; boots to Android
-          - [ ] FinaSU manager (v1.5.0, 33174) recognised; root grant prompt works; su shell works
+          - [ ] Pass 2 focus (r3 fix): FinaSU manager (v1.5.0, 33174) shows Working (not Unsupported); root grant prompt works; su shell works; dmesg shows `registered syscall hook for nr=147` and `ksu fd installed` for the manager pid
           - [ ] Module install + reboot; module active
           - [ ] SUSFS: sus_path hide, sus_kstat spoof, uname spoof (apps), /proc/cmdline spoof, kallsyms symbol hiding
           - [ ] SELinux hide: registration in dmesg, no avc denials storm, enforcing still on
@@ -332,7 +336,7 @@ jobs:
           elif gh release create "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" \
               --repo "$GITHUB_REPOSITORY" \
               --prerelease \
-              --title "Phoenix Stage 1+2 DEBUG build ${SHORT_SHA} — NOT phone-tested yet" \
+              --title "Phoenix Stage 1+2 DEBUG build ${SHORT_SHA} r3 — setresuid fix, NOT phone-tested yet" \
               --notes-file release-notes.md; then
             echo "Created and published debug pre-release: $TAG"
           else

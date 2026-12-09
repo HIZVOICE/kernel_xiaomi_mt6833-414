@@ -34,6 +34,17 @@
 # table call passes the pt_regs address as arg 0, so every hooked setresuid
 # failed and the fd still never installed.
 #
+#
+# setresuid guard fix (phoenix Stage 2 r3, 2026-12-09 phone test): the
+# Stage 1+2 build booted with SUSFS working but the manager showed
+# "Unsupported" — the setresuid dispatcher hook was compiled out under
+# CONFIG_KSU_SUSFS (syscall_hook_manager.c), expecting the SUSFS kernel
+# patch to call ksu_handle_setresuid(), which the camellia SUSFS patch
+# does not. The manager process therefore never received its [ksu_driver]
+# fd. Both guards (register + unregister) now read
+# CONFIG_KSU_HOOK_SUSFS_INLINE, so the tracepoint backend registers the
+# hook with SUSFS on; the inline backend is unaffected.
+#
 diff --git a/kernel/core/init.c b/kernel/core/init.c
 index c6c1e41e..24ffe5f2 100644
 --- a/kernel/core/init.c
@@ -603,6 +614,7 @@ index 2955fb01..e8d220b4 100644
      filter_installed = READ_ONCE(ksu_syscall_table[__NR_init_module]) == (syscall_fn_t)filter_init_module &&
                         READ_ONCE(ksu_syscall_table[__NR_finit_module]) == (syscall_fn_t)filter_finit_module;
 diff --git a/kernel/hook/lsm_hook.c b/kernel/hook/lsm_hook.c
+index 4598c6bc..29db2f44 100644
 --- a/kernel/hook/lsm_hook.c
 +++ b/kernel/hook/lsm_hook.c
 @@ -14,6 +14,29 @@
@@ -635,7 +647,7 @@ diff --git a/kernel/hook/lsm_hook.c b/kernel/hook/lsm_hook.c
  struct ksu_lsm_hook_entry {
      struct ksu_lsm_hook *hook;
  };
-@@ -102,7 +125,7 @@
+@@ -102,7 +125,7 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
      size_t i;
  #else
      unsigned long heads_addr;
@@ -644,7 +656,7 @@ diff --git a/kernel/hook/lsm_hook.c b/kernel/hook/lsm_hook.c
      struct security_hook_list *selected_entry = NULL;
      void **selected_slot = NULL;
      void *selected_origin = NULL;
-@@ -288,13 +311,13 @@
+@@ -288,13 +311,13 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
          pr_warn("lookup head size failed");
      }
  
@@ -661,7 +673,7 @@ diff --git a/kernel/hook/lsm_hook.c b/kernel/hook/lsm_hook.c
              void **slot = (void **)((char *)entry + hook->hook_offset);
              void *current_origin = READ_ONCE(*slot);
              int j;
-@@ -320,13 +343,13 @@
+@@ -320,13 +343,13 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
          if (selected_entry) {
              if (hook->offset) {
                  head += hook->offset;
@@ -677,7 +689,7 @@ diff --git a/kernel/hook/lsm_hook.c b/kernel/hook/lsm_hook.c
                      void **slot = (void **)((char *)entry + hook->hook_offset);
                      void *current_origin = READ_ONCE(*slot);
                      if (current_origin == hook->replacement) {
-@@ -334,18 +357,24 @@
+@@ -334,18 +357,24 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
                          goto out_unlock;
                      }
                  }
@@ -705,7 +717,7 @@ diff --git a/kernel/hook/lsm_hook.c b/kernel/hook/lsm_hook.c
                      selected_origin = NULL;
                  }
              }
-@@ -411,7 +440,7 @@
+@@ -411,7 +440,7 @@ void ksu_lsm_unhook(struct ksu_lsm_hook *hook)
      slot = (void **)((char *)hook->entry + hook->hook_offset);
  #else
      if (hook->entry == &hook->list) {
@@ -808,6 +820,28 @@ index a3d79bb9..5d4522c5 100644
  // Dispatcher slot number in syscall table
  extern int ksu_dispatcher_nr;
  
+diff --git a/kernel/hook/syscall_hook_manager.c b/kernel/hook/syscall_hook_manager.c
+index 3ae74a2a..11f2552a 100644
+--- a/kernel/hook/syscall_hook_manager.c
++++ b/kernel/hook/syscall_hook_manager.c
+@@ -167,7 +167,7 @@ int __init ksu_syscall_hook_manager_init(void)
+ #endif
+ 
+     // Register syscall hooks via dispatcher
+-#ifndef CONFIG_KSU_SUSFS
++#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE
+     err = ksu_register_syscall_hook(__NR_setresuid, ksu_hook_setresuid);
+     if (err)
+         ret = err;
+@@ -217,7 +217,7 @@ void __exit ksu_syscall_hook_manager_exit(void)
+     destroy_kretprobe(&syscall_unregfunc_rp);
+ #endif
+ 
+-#ifndef CONFIG_KSU_SUSFS
++#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE
+     ksu_unregister_syscall_hook(__NR_setresuid);
+ #endif
+     ksu_unregister_syscall_hook(__NR_execve);
 diff --git a/kernel/include/arch.h b/kernel/include/arch.h
 index 2851fa5c..48fd83c5 100644
 --- a/kernel/include/arch.h
@@ -1039,6 +1073,7 @@ index d23a4653..be4b68a5 100644
      struct file *dummy = anon_inode_getfile("dummy", &tmp, NULL, 0);
      if (IS_ERR(dummy)) {
 diff --git a/kernel/infra/seccomp_cache.c b/kernel/infra/seccomp_cache.c
+index a9d2b634..7f491eb3 100644
 --- a/kernel/infra/seccomp_cache.c
 +++ b/kernel/infra/seccomp_cache.c
 @@ -5,9 +5,17 @@
@@ -1059,7 +1094,7 @@ diff --git a/kernel/infra/seccomp_cache.c b/kernel/infra/seccomp_cache.c
  struct action_cache {
      DECLARE_BITMAP(allow_native, SECCOMP_ARCH_NATIVE_NR);
  #ifdef SECCOMP_ARCH_COMPAT
-@@ -32,6 +40,7 @@
+@@ -32,6 +40,7 @@ struct seccomp_filter {
  
  void ksu_seccomp_clear_cache(struct seccomp_filter *filter, int nr)
  {
@@ -1067,7 +1102,7 @@ diff --git a/kernel/infra/seccomp_cache.c b/kernel/infra/seccomp_cache.c
      if (!filter) {
          return;
      }
-@@ -45,10 +54,20 @@
+@@ -45,10 +54,20 @@ void ksu_seccomp_clear_cache(struct seccomp_filter *filter, int nr)
          clear_bit(nr, filter->cache.allow_compat);
      }
  #endif
@@ -1088,7 +1123,7 @@ diff --git a/kernel/infra/seccomp_cache.c b/kernel/infra/seccomp_cache.c
      if (!filter) {
          return;
      }
-@@ -62,4 +81,9 @@
+@@ -62,4 +81,9 @@ void ksu_seccomp_allow_cache(struct seccomp_filter *filter, int nr)
          set_bit(nr, filter->cache.allow_compat);
      }
  #endif
@@ -1481,6 +1516,7 @@ index 7ebe1fc1..67d3be99 100644
      ret = register_kprobe(&input_event_kp);
      pr_info("ksud: input_event_kp: %d\n", ret);
 diff --git a/kernel/selinux/inode.c b/kernel/selinux/inode.c
+index d4d3129d..d0d90efd 100644
 --- a/kernel/selinux/inode.c
 +++ b/kernel/selinux/inode.c
 @@ -2,6 +2,7 @@
@@ -1491,7 +1527,7 @@ diff --git a/kernel/selinux/inode.c b/kernel/selinux/inode.c
  
  #include "objsec.h"
  #include "selinux/selinux.h"
-@@ -54,7 +55,11 @@
+@@ -54,7 +55,11 @@ struct inode_security_struct *ksu_selinux_inode(const struct inode *inode)
          return ERR_PTR(-EINVAL);
      }
      return security;
@@ -1665,6 +1701,7 @@ index af875cd5..a52f920e 100644
      kvfree(payload);
  
 diff --git a/kernel/selinux/selinux.h b/kernel/selinux/selinux.h
+index df2a2d43..029f7cc4 100644
 --- a/kernel/selinux/selinux.h
 +++ b/kernel/selinux/selinux.h
 @@ -5,6 +5,14 @@
