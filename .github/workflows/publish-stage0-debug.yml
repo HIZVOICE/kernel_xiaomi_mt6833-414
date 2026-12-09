@@ -1,0 +1,103 @@
+name: Publish Stage 0 debug build
+
+# One-off publisher: hosts the already-built Stage 0 zip (run 48263679987,
+# artifact 16264846846) as a GitHub pre-release ("debug build") with its
+# SHA-256 verified against the recorded checksum before publishing.
+# Manual dispatch only; safe to re-run (existing release gets the asset
+# re-uploaded with --clobber).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download Stage 0 artifact from run 48263679987
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: 16264846846
+          run-id: 48263679987
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: stage0-artifact
+
+      - name: Locate zip and verify SHA-256
+        id: zip
+        run: |
+          set -euo pipefail
+          ZIP="$(find stage0-artifact -name 'AnyKernel3-camellia-PhoenixStage0.zip' | head -n 1)"
+          if [ -z "$ZIP" ]; then
+            echo "Stage 0 zip not found in downloaded artifact:" >&2
+            find stage0-artifact -type f >&2
+            exit 1
+          fi
+          EXPECTED="02d0af7ceeed53a596afd80f8672f4c1b089a84cef0168695c00449555dfe566"
+          ACTUAL="$(sha256sum "$ZIP" | awk '{print $1}')"
+          echo "zip: $ZIP"
+          echo "expected: $EXPECTED"
+          echo "actual:   $ACTUAL"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "SHA-256 mismatch - refusing to publish" >&2
+            exit 1
+          fi
+          echo "path=$ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Write release notes
+        run: |
+          cat > notes.md <<'EOF'
+          ## DEBUG build - not phone-tested yet
+
+          Phoenix Stage 0: the phoenix 4.14 base exactly as upstream ships it, plus two small base fixes found during Stage 0 bring-up. This build proves the base compiles and (once phone-tested) boots before any Voice-A layers are added. **There is no root layer in this zip** (no KernelSU/FinaSU/SukiSU, no SUSFS).
+
+          ### Download
+
+          - `AnyKernel3-camellia-PhoenixStage0.zip`
+          - SHA-256: `02d0af7ceeed53a596afd80f8672f4c1b089a84cef0168695c00449555dfe566`
+          - Built by run [48263679987](https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/actions/runs/48263679987) (both VERIFY gates green)
+
+          ### What is in this build
+
+          - **Base:** aLpHa-Git-69 phoenix tree @ `a61b2f5c` - Linux 4.14.357-openela-rc1-flyme for Redmi Note 10 5G (camellia, MT6833)
+          - **Android 17 BPF recipe (upstream phoenix):** BPF-5.10 subsystem backport (`ba9c8b96`, +80k lines: ringbuf, struct_ops, tracing, BPF ext), eBPF defconfig set, and a 5.10.239 fake-uname for bpfloader/netbpfload/netd so Android 17's kernel-version gate passes
+          - **Toolchain:** ZyC Clang 22.0.0git-20250928, `LLVM=1`, upstream build recipe (`Image.gz` + dtbs)
+
+          ### HIZVOICE changes in this build
+
+          - Restored stock's 0-byte `fw_sample.i` for the FTS8722 touch driver (`156c1927`) - the phoenix import had lost it, breaking the build; FTS8722 is the Tianma 90Hz panel variant
+          - Enabled `CONFIG_LWTUNNEL=y` (`295d5a86`) so `CONFIG_LWTUNNEL_BPF` actually takes effect instead of being silently dropped by Kconfig
+          - Stage 0 CI with pre/post-build VERIFY gates on the BPF recipe, panel drivers and built `.config`
+
+          ### Test status
+
+          **Debug - not yet phone-tested.** Planned checks: back up boot first, verify the SHA-256, then boot, `uname -r`, 60/90Hz switching, touch after wake, fingerprint, cameras, audio, telephony/data/Wi-Fi/Bluetooth, charging, dmesg; Android 17 BPF gate (bpfloader/netd) when an A17 ROM is available. Capture `last_kmsg`/ramoops on any failure. This zip is also the fallback for the Stage 1+2 stack build.
+
+          ### Source
+
+          Kernel pin `295d5a8621bae75fd56469fff1af4a4ef99c5ca7` on branch `flyme` of this fork (parent: aLpHa-Git-69/kernel_xiaomi_mt6833).
+          EOF
+          echo "notes written:"; wc -c notes.md
+
+      - name: Create or update debug pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="phoenix-debug-20261209-295d5a86"
+          ZIP="${{ steps.zip.outputs.path }}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists - refreshing asset and notes"
+            gh release upload "$TAG" "$ZIP" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md --prerelease
+          else
+            gh release create "$TAG" "$ZIP" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target 295d5a8621bae75fd56469fff1af4a4ef99c5ca7 \
+              --title "Phoenix Stage 0 - DEBUG build (not phone-tested)" \
+              --notes-file notes.md \
+              --prerelease
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,tagName,isPrerelease,assets \
+            --jq '{url, tagName, isPrerelease, assets: [.assets[] | {name, size, digest}]}'
