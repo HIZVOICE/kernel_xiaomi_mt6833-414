@@ -1,0 +1,33 @@
+# Phoenix reboot.c SUSFS dispatch insertion (Stage 2 companion, NOT Stage 1)
+#
+# Voice-A's susfs-4.14-reboot-gate.patch only re-gates a ksu_handle_sys_reboot
+# call the Flyme/Artslon base already carried under CONFIG_KSU_MANUAL_HOOK.
+# The phoenix base has no such call (verified 2026-12-09: the gate patch
+# fails to apply, and kernel/reboot.c has no KSU hook), so the dispatch must
+# be inserted fresh, gated directly by CONFIG_KSU_SUSFS. This is the same
+# insertion upstream simonpunk's susfs_inline_hook_patches.sh makes on a
+# stock reboot.c. Apply at Stage 2 (with the FinaSU layer), not Stage 1:
+# without KernelSU built in, ksu_handle_sys_reboot does not exist.
+diff --git a/kernel/reboot.c b/kernel/reboot.c
+--- a/kernel/reboot.c
++++ b/kernel/reboot.c
+@@ -277,6 +277,9 @@
+  *
+  * reboot doesn't sync: do that yourself before calling this.
+  */
++#ifdef CONFIG_KSU_SUSFS
++extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg);
++#endif
+ SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
+ 		void __user *, arg)
+ {
+@@ -284,6 +287,9 @@
+ 	char buffer[256];
+ 	int ret = 0;
+ 
++#ifdef CONFIG_KSU_SUSFS
++	ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
++#endif
+ 	/* We only trust the superuser with rebooting the system. */
+ 	if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))
+ 		return -EPERM;
