@@ -824,6 +824,13 @@ static int sugov_init(struct cpufreq_policy *policy)
 
 	tunables->up_rate_limit_us = cpufreq_policy_transition_delay_us(policy);
 	tunables->down_rate_limit_us = cpufreq_policy_transition_delay_us(policy);
+	/* Stage 5 gaming pack: MT6833 big cluster (A76, cpu6-7) ramps
+	 * up faster for frame deadlines; down rate stays conservative.
+	 * mtk-cpufreq never sets transition_latency, so the stock
+	 * default is LATENCY_MULTIPLIER (1000 us) on both clusters. */
+	if (cpumask_test_cpu(6, policy->cpus) ||
+	    cpumask_test_cpu(7, policy->cpus))
+		tunables->up_rate_limit_us = 500;
 
 	policy->governor_data = sg_policy;
 	sg_policy->tunables = tunables;

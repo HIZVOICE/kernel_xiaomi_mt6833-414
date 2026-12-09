@@ -41,7 +41,7 @@
 #
 # Trigger: manual only (workflow_dispatch).
 
-name: Phoenix Stage 5 RAM DEBUG build (SUSFS + FinaSU + RAM pack, camellia)
+name: Phoenix Stage 5 Gaming DEBUG build (SUSFS + FinaSU + RAM + Gaming packs, camellia)
 
 on:
   workflow_dispatch:
@@ -58,7 +58,7 @@ env:
   KSU_SECOND_SIGNATURE_RELEASE: "1"
   CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250928-release/Clang-22.0.0git-20250928.tar.gz
   AK3_SHA: 880c56adb54d6c46062a2fe4242a81a8f0da4d05
-  ZIP_NAME: AnyKernel3-camellia-PhoenixStage5RAM.zip
+  ZIP_NAME: AnyKernel3-camellia-PhoenixStage5Game.zip
 
 jobs:
   build:
@@ -147,6 +147,21 @@ jobs:
           ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KSU_MANUAL_HOOK present (FinaSU has no such symbol)"; exit 1; }
           test -f kernel/finasu-compat-4.14.patch || { echo "ERROR: finasu-compat-4.14.patch missing at repo root"; exit 1; }
           echo "Stage 2 wiring OK (drivers, reboot dispatch, defconfig, compat patch present)"
+          # Stage 5 gaming pack gates (source defaults; thermal values
+          # live in driver headers on MTK, there are no DT thermal trips).
+          grep -q 'tunables->up_rate_limit_us = 500;' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: schedutil big-cluster up_rate_limit 500us missing"; exit 1; }
+          grep -q 'cpumask_test_cpu(6, policy->cpus)' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: schedutil big-cluster gate missing"; exit 1; }
+          grep -q '#define DEFAULT_DVFS_MARGIN 150' kernel/drivers/misc/mediatek/gpu/ged/src/ged_dvfs.c || { echo "ERROR: GED DVFS margin != 150"; exit 1; }
+          grep -q '#define DEFAULT_GCC_UP_STEP 10' kernel/drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/fbt_cpu.c || { echo "ERROR: FPSGO GCC up_step != 10"; exit 1; }
+          grep -q 'TZCPU_INITCFG_TRIP_1_TEMP.*(68000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/tzcpu_initcfg.h || { echo "ERROR: tzcpu TRIP_1 != 68000"; exit 1; }
+          grep -q 'TZCPU_INITCFG_TRIP_0_TEMP.*(117000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/tzcpu_initcfg.h || { echo "ERROR: tzcpu TRIP_0 sysrst changed (must stay 117000)"; exit 1; }
+          grep -q 'CLATM_INIT_CFG_0_TARGET_TJ.*(78000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/clatm_initcfg.h || { echo "ERROR: ATM TARGET_TJ != 78000"; exit 1; }
+          grep -q 'CLCTM_TARGET_TJ.*(85000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/clatm_initcfg.h || { echo "ERROR: CLCTM skin target changed (must stay 85000)"; exit 1; }
+          grep -q 'temp_th = 68;' kernel/drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/thermal_aware.c || { echo "ERROR: FPSGO thermal_aware temp_th != 68"; exit 1; }
+          for sym in MTK_FPSGO_V3 MTK_GPU_COMMON_DVFS_SUPPORT CPU_FREQ_DEFAULT_GOV_SCHEDUTIL MTK_SCHED_BOOST; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          echo "Stage 5 gaming source gates OK (schedutil 500us, GED 15%, FPSGO up-step, thermal +3C)"
 
       - name: 5. Clone FinaSU @ pin, apply 4.14 compat patch, link driver
         run: |
@@ -260,6 +275,14 @@ jobs:
           grep -q 'int vm_dirty_ratio = 10;' kernel/mm/page-writeback.c || { echo "ERROR: vm_dirty_ratio != 10"; exit 1; }
           grep -q 'sysctl_vfs_cache_pressure __read_mostly = 50;' kernel/fs/dcache.c || { echo "ERROR: vfs_cache_pressure != 50"; exit 1; }
           echo ".config Stage 5 RAM gates OK (zstd/lz4hc, BFQ default, VM defaults)"
+          # Stage 5 gaming pack gates (built config + source defaults).
+          for sym in MTK_FPSGO_V3 MTK_GPU_COMMON_DVFS_SUPPORT MTK_GPU_SUPPORT CPU_FREQ_DEFAULT_GOV_SCHEDUTIL MTK_SCHED_BOOST UCLAMP_TASK SCHED_TUNE DRM_PANEL_NT36672C_TIANMA_VDO DRM_PANEL_NT36672C_TRULY_VDO DRM_PANEL_FT8722_TIANMA_VDO; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage5Game CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          grep -q 'tunables->up_rate_limit_us = 500;' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: schedutil gaming default missing post-build"; exit 1; }
+          grep -q '#define DEFAULT_DVFS_MARGIN 150' kernel/drivers/misc/mediatek/gpu/ged/src/ged_dvfs.c || { echo "ERROR: GED margin missing post-build"; exit 1; }
+          grep -q 'TZCPU_INITCFG_TRIP_1_TEMP.*(68000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/tzcpu_initcfg.h || { echo "ERROR: thermal trip missing post-build"; exit 1; }
+          echo ".config Stage 5 gaming gates OK (FPSGO/GED/schedutil on, gaming defaults in source)"
           python3 - <<'PYEOF'
           import re, zlib
           p = "kernel/out/arch/arm64/boot/Image.gz"
@@ -309,15 +332,15 @@ jobs:
         run: |
           set -eo pipefail
           SHORT_SHA="$(git -C kernel rev-parse --short=8 HEAD)"
-          TAG="phoenix-debug-$(date -u +%Y%m%d)-${SHORT_SHA}-s5ram"
+          TAG="phoenix-debug-$(date -u +%Y%m%d)-${SHORT_SHA}-s5game"
           ZIP_SHA256="$(cut -d' ' -f1 "$ZIP_NAME.sha256")"
           RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           cat > release-notes.md <<EOF
           ## DEBUG BUILD — not yet phone-tested
 
-          Phoenix Stage 5 RAM pack build for camellia (Redmi Note 10 5G), on the phone-proven Stage 1+2 r4 root stack (e56b3304). This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback if it fails to boot: the Stage 0 zip (AnyKernel3-camellia-PhoenixStage0.zip, run 48263679987).
+          Phoenix Stage 5 Gaming pack build for camellia (Redmi Note 10 5G), on the phone-proven Stage 1+2 r4 root stack (e56b3304) plus the Stage 5 RAM pack (c45cad18). This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback if it fails to boot: the Stage 0 zip (AnyKernel3-camellia-PhoenixStage0.zip, run 48263679987).
 
-          **Stage 5 RAM pack (this build):** ZRAM default compressor lzo -> lz4 (better ratio at similar speed on MT6833) with CRYPTO_ZSTD enabled (CRYPTO_LZ4HC dropped: this tree's lz4hc crypto wrapper does not compile) for userspace selection; VM defaults tuned for app retention: vm_swappiness 60 -> 100 (prefer zram compression over dropping file cache), watermark_scale_factor 10 -> 30 (earlier background reclaim, less direct-reclaim jank), dirty_background_ratio 10 -> 5 and vm_dirty_ratio 20 -> 10 (smoother UFS writeback), vfs_cache_pressure 100 -> 50 (retain dentries/inodes for faster app relaunch); BFQ I/O scheduler enabled and made default (latency under load on UFS). Root stack unchanged from r4 (phone-proven Working). Fallback: r4 zip (phoenix-debug-20261209-e56b3304-r4).
+          **Stage 5 Gaming pack (this build):** schedutil big-cluster (A76) up_rate_limit 1000 -> 500 us (faster ramp on frame deadlines; down rate unchanged); GED GPU DVFS margin 10% -> 15% (more GPU headroom, fewer missed frames); FPSGO GCC up-step 5 -> 10 (faster boost quota ramp when frames miss); thermal +3C within hard caps: CPU adaptive-throttle trip 65 -> 68C, ATM junction target 75 -> 78C, FPSGO thermal-aware threshold 65 -> 68C (117C emergency sysrst, skin/chassis target, battery and charger limits untouched). Panel/screen drivers untouched (Hizvoice constraint). RAM pack and root stack unchanged from c45cad18/r4. Fallback: RAM pack zip (phoenix-debug-20261209-c45cad18-s5ram), then r4.
 
           - Zip: \`$ZIP_NAME\`
           - SHA-256: \`$ZIP_SHA256\`
@@ -347,7 +370,9 @@ jobs:
 
           - [ ] Back up current boot image; verify zip SHA-256; flash; boots to Android
           - [ ] Root regression check: FinaSU manager still Working, root grants + modules fine (RAM pack must not break the r4 root pass)
-          - [ ] RAM pack: record BEFORE/AFTER per STAGE5-PREP measurement protocol — app retention count (open 12 apps, return to first 5), cold-start times (3 apps x3), /proc/meminfo + /sys/block/zram0/mm_stat + comp_algorithm shows lz4, jank observation in launcher/recents
+          - [ ] RAM pack regression: app retention count + zram comp_algorithm shows lz4 (gaming pack must not regress the RAM pack)
+          - [ ] Gaming pack: fixed game scene 10 min — avg FPS + 1% low + frame-time graph BEFORE (c45cad18) vs AFTER; 20-min session with temp logging (CPU/GPU/battery every 30s); pass = FPS/1% low up or equal with battery temp <= 45C and no thermal shutdown; revert thermal +3C first if temps fail
+          - [ ] Display regression only (panel drivers untouched): 60/90Hz switching as before, no flicker
           - [ ] Module install + reboot; module active
           - [ ] SUSFS: sus_path hide, sus_kstat spoof, uname spoof (apps), /proc/cmdline spoof, kallsyms symbol hiding
           - [ ] SELinux hide: registration in dmesg, no avc denials storm, enforcing still on
@@ -366,7 +391,7 @@ jobs:
           elif gh release create "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" \
               --repo "$GITHUB_REPOSITORY" \
               --prerelease \
-              --title "Phoenix Stage 1+2 DEBUG build ${SHORT_SHA} r4 — inline setresuid hook, NOT phone-tested yet" \
+              --title "Phoenix Stage 5 Gaming DEBUG build ${SHORT_SHA} — schedutil/GED/FPSGO/thermal, NOT phone-tested yet" \
               --notes-file release-notes.md; then
             echo "Created and published debug pre-release: $TAG"
           else

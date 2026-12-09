@@ -97,7 +97,7 @@
 #define DEFAULT_GCC_RESERVED_DOWN_QUOTA_PCT 5
 #define DEFAULT_GCC_STD_FILTER 2
 #define DEFAULT_GCC_WINDOW_SIZE 60
-#define DEFAULT_GCC_UP_STEP 5
+#define DEFAULT_GCC_UP_STEP 10 /* Stage 5 gaming: faster quota ramp-up on missed frames (was 5) */
 #define DEFAULT_GCC_DOWN_STEP 10
 #define DEFAULT_GCC_FPS_MARGIN 0
 #define DEFAULT_GCC_UP_SEC_PCT 25

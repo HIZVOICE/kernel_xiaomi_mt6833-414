@@ -23,7 +23,7 @@
 #define TZCPU_INITCFG_TRIP_0_TEMP		(117000)
 #define TZCPU_INITCFG_TRIP_0_COOLER		"mtktscpu-sysrst"
 
-#define TZCPU_INITCFG_TRIP_1_TEMP		(65000)
+#define TZCPU_INITCFG_TRIP_1_TEMP		(68000) /* Stage 5 gaming: +3C (was 65000); TRIP_0 117C sysrst untouched */
 #define TZCPU_INITCFG_TRIP_1_COOLER		"cpu_adaptive_0"
 
 #define TZCPU_INITCFG_TRIP_2_TEMP		(64000)

@@ -516,7 +516,7 @@ void __init thrm_aware_init(struct kobject *dir_kobj)
 	hrt.function = &thrm_timer_func;
 	wq = create_singlethread_workqueue("thrm_aware");
 
-	temp_th = 65;
+	temp_th = 68; /* Stage 5 gaming: +3C, matches tzcpu TRIP_1 (was 65) */
 	limit_cpu = -1;
 	sub_cpu = -1;
 	cur_state = THRM_AWARE_STATE_INACTIVE;
