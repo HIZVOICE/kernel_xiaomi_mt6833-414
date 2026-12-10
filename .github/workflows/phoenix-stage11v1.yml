@@ -951,9 +951,16 @@ jobs:
           assert b"com.sukisu.nova" not in raw, "SukiSU manager package in image (wrong driver)"
           assert b"41150" not in raw, "SukiSU KSU version 41150 in image (wrong driver)"
           assert suki <= 4, "too many SukiSU strings in image (SukiSU driver built in?)"
-          assert b"me.yuki.fina" in raw, "FinaSU manager package me.yuki.fina not in image"
+          # FinaSU identifies its manager by signature hash
+          # (KSU_EXPECTED_HASH2), not by an embedded package string:
+          # run 48513842341 proved me.yuki.fina is absent from a
+          # genuine FinaSU 33174 image. Print hits for the record;
+          # driver discrimination rests on the SukiSU-marker asserts
+          # above plus the build-log "KernelSU version: 33174" gate.
+          print("me.yuki.fina hits (informational):", raw.count(b"me.yuki.fina"))
+          print("FinaSU hits (informational):", raw.count(b"FinaSU"))
           assert raw.count(b"NoMount") == 0, "NoMount strings in the image (v1 excludes NoMount; v2 adds it)"
-          print("FinaSU image strings OK (me.yuki.fina present, SukiSU + NoMount absent)")
+          print("FinaSU image strings OK (SukiSU markers + NoMount absent, KernelSU 33174 gated in build log)")
           assert b"fq_codel" in raw, "fq_codel string not in image (sch_fq_codel did not build in)"
           assert b"ip_set" in raw, "ip_set string not in image (IPSet did not build in)"
           assert b"nf_tables" in raw, "nf_tables string not in image (nftables did not build in)"
