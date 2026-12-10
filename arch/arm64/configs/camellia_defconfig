@@ -769,3 +769,13 @@ CONFIG_DEBUG_INFO_DWARF4=y
 CONFIG_DEBUG_INFO_BTF=y
 # CONFIG_DEBUG_INFO_REDUCED is not set
 # CONFIG_DEBUG_INFO_SPLIT is not set
+# The BPF verifier error-injection BTF_SET
+# (btf_non_sleepable_error_inject) names should_fail_alloc_page
+# and should_failslab; with FAIL_PAGE_ALLOC/FAILSLAB off both
+# are static-inline "return false" stubs that pahole does not
+# encode, so their BTF_IDs cannot resolve (run 48527743681).
+# Enabling both makes them real functions (inert at runtime:
+# fault probability defaults to 0, debugfs-gated). FAULT_INJECTION
+# is already =y above.
+CONFIG_FAIL_PAGE_ALLOC=y
+CONFIG_FAILSLAB=y

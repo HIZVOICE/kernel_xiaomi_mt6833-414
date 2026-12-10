@@ -332,13 +332,20 @@ def main(argv):
                 return soff, cnt, sname
         return None
 
-    # Resolve every ID slot.
+    # Resolve every ID slot. Collect every unresolved name
+    # before failing so one build log lists all of them (the
+    # usual cause is a BTF_ID naming a function that is only a
+    # static-inline stub in this config, which pahole does not
+    # encode -- e.g. should_fail_alloc_page without
+    # CONFIG_FAIL_PAGE_ALLOC).
     set_expected = {}
+    missing = []
     for sym, kind, name in id_syms:
         want = id_map.get((kind, name))
         if want is None:
-            fail("BTF type not found for symbol %s (kind %d, name %r)"
-                 % (sym["name"], kind, name))
+            missing.append("%s (kind %d, name %r)"
+                           % (sym["name"], kind, name))
+            continue
         off = elf.file_offset(sym)
         owner = set_of(off)
         if check_only:
@@ -349,6 +356,9 @@ def main(argv):
                      % (sym["name"], elf.read_u32(off), want, name))
         else:
             elf.write_u32(off, want)
+    if missing:
+        fail("BTF types not found for %d symbol(s): %s"
+             % (len(missing), "; ".join(missing)))
     print("resolve_btfids: %s %d BTF ids"
           % ("verified" if check_only else "resolved", len(id_syms)))
 
@@ -364,13 +374,17 @@ def main(argv):
             if elf.read_u32(off) != cnt:
                 fail("set %s count is %d, expected %d"
                      % (sym["name"], elf.read_u32(off), cnt))
-            if ids != sorted(ids) or any(i == 0 for i in ids):
-                fail("set %s is not sorted/non-zero: %s"
+            # Zero entries are legitimate BTF_ID_UNUSED slots
+            # (e.g. btf_sleepable_lsm_hooks with BPF_LSM off);
+            # they sort first and never match a real btf_id.
+            if ids != sorted(ids):
+                fail("set %s is not sorted: %s"
                      % (sym["name"], ids[:8]))
             want_ids = sorted(set_expected.get(sym["name"], []))
-            if want_ids and ids != want_ids:
+            nonzero = [i for i in ids if i != 0]
+            if want_ids and nonzero != want_ids:
                 fail("set %s holds %s, expected %s"
-                     % (sym["name"], ids[:8], want_ids[:8]))
+                     % (sym["name"], nonzero[:8], want_ids[:8]))
         else:
             ids.sort()
             elf.write_u32(off, cnt)
