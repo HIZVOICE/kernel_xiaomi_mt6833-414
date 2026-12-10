@@ -32,7 +32,11 @@ static inline u32 task_netprioidx(struct task_struct *p)
 
 	rcu_read_lock();
 	css = task_css(p, net_prio_cgrp_id);
-	idx = css->cgroup->id;
+	/* Phoenix Stage 15: phoenix cgroup core is the 5.10
+	 * backport form (struct cgroup has no ->id; the priomap
+	 * index is the subsys-unique css->id, as upstream 5.10
+	 * netprio does). */
+	idx = css->id;
 	rcu_read_unlock();
 	return idx;
 }
