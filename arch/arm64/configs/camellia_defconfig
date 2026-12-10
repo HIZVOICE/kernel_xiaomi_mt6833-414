@@ -837,9 +837,13 @@ CONFIG_SECCOMP=y
 # CFS_BANDWIDTH + CGROUP_PIDS HELD OFF (6.6 parity): both resize
 # scheduler/cgroup structures with no padding fix (same ABI
 # class as SYSVIPC); Droidspaces skips --cpus/--pids-limit with
-# a warning, memory limits work via MEMCG. MEMCG_SWAP held:
-# optional swap-limit accounting (zram cost); memory limits are
-# still enforced, a limited container may spill to swap.
+# a warning, memory limits work via MEMCG. MEMCG_SWAP is
+# enabled deliberately: this tree forces it on once MEMCG is
+# on (a select overrides the defconfig value - proven by the
+# Stage 15 attempt-1 fail-fast gate, run 48549565306), and it
+# is stock-Android-standard swap accounting: container swap
+# limits work (MEMCG_SWAP_ENABLED defaults y), at the cost of
+# per-swap-entry accounting memory on zram.
 CONFIG_CGROUPS=y
 CONFIG_CGROUP_DEVICE=y
 CONFIG_CGROUP_SCHED=y
@@ -850,7 +854,7 @@ CONFIG_MEMCG=y
 CONFIG_CGROUP_CPUACCT=y
 # CONFIG_CFS_BANDWIDTH is not set
 # CONFIG_CGROUP_PIDS is not set
-# CONFIG_MEMCG_SWAP is not set
+CONFIG_MEMCG_SWAP=y
 #
 # devtmpfs for container hardware access (DEVTMPFS_MOUNT stays
 # off: Android init owns /dev; containers mount devtmpfs
