@@ -1,0 +1,500 @@
+# Phoenix Stage 3 — SukiSU-Ultra root stack, DEBUG build (camellia)
+#
+# Stage 3 of the Voice-A phoenix layering plan: the root driver swaps
+# from FinaSU (Stage 2) to SukiSU-Ultra v4.3.0-r2 (KSU 41150), mirroring
+# Voice-A v3. Everything else is unchanged from Stage 1+2: the phoenix
+# base, the SUSFS v2.3.0 kernel patch (Stage 1, incl. the sys.c
+# BPF-exempt spoof precedence), the kernel/reboot.c SUSFS dispatch, the
+# drivers/Makefile+Kconfig wiring and the ZyC Clang 22 toolchain.
+#
+# What the Stage 3 commit changes on flyme (vs Stage 2 head 7f7bdb9d):
+#   - camellia_defconfig: CONFIG_KSU_HOOK_TRACEPOINT removed (SukiSU
+#     has no hook-backend Kconfig choice; main hooks via kprobes + the
+#     sys_enter tracepoint). KSU/KSU_SUSFS/EXT4_FS/OVERLAY_FS stay.
+#   - finasu-compat-4.14.patch DELETED, replaced by sukisu-compat-4.14-phoenix.patch
+#   - kernel/sys.c: r4 inline ksu_handle_setresuid call REMOVED (SukiSU
+#     registers its setresuid dispatcher hook unconditionally and its
+#     handler is 2-arg (old_uid,new_uid) post-commit; keeping the FinaSU-era
+#     3-arg inline call would double-fire it pre-commit with wrong old_uid)
+#   - Stage 5 RAM+Gaming+fast-charge packs preserved (defconfig + source
+#     gates below); re-guarded 2026-12-10 against flyme a9bb2801
+#     (RAM c45cad18 + Gaming 7cf2404f + fast-charge a9bb2801). Compare
+#     7cf2404f...a9bb2801 touched only phoenix-stage5.yml, charger
+#     drivers (mt6362-chg.c, mtk_charger.c, mtk_charger_intf.h,
+#     mtk_switch_charging2.c) and charger DT (mt6360.dtsi, mt6833.dts) —
+#     no defconfig, kernel/sys.c, kernel/reboot.c, susfs.h or LSM/SELinux/
+#     seccomp header changes, so the SukiSU patches needed no re-check.
+#     (Voice-A v3-compat-4.14.patch, 34 files, plus the phoenix
+#     amendments Stage 2 proved necessary: LSM hlist layer forced,
+#     selinux_cred()/selinux_inode() blob offsets via objsec.h,
+#     seccomp cache ops no-oped below 5.9 — 113 hunks total) and
+#     susfs-sukisu-main.patch (KSU-side SUSFS wiring ported from
+#     SukiSU's builtin branch, unchanged from Voice-A v3).
+#   - this workflow replaces phoenix-stage2.yml.
+#
+# The SukiSU-Ultra driver is cloned at build time (step 5), exactly as
+# Voice-A v3 does: Kbuild derives KSU_VERSION=41150 from the driver
+# repo's own commit count (40000 + 3965 - 2815), so the driver must
+# keep its own .git. Upstream note (2026-12-09): the repo was renamed
+# SukiSU-Ultra/SukiSU-Ultra -> SukiSU-Nova/SukiSU-Nova and its tags
+# were dropped (only v3.0.0/manager-ci remain); the pinned commit
+# 645ef986 still resolves and counts 3965, so step 5 clones the
+# canonical URL, checks out the SHA and re-creates the v4.3.0-r2 tag
+# locally so KSU_VERSION_FULL reads v4.3.0-r2-645ef986@build.
+#
+# Standing rule (2026-12-09): every kernel build is hosted as a DEBUG
+# build with its full list of changes. Step 11 publishes a GitHub
+# pre-release (tag phoenix-debug-YYYYMMDD-<shortsha7>-s3sukisu) with the
+# zip, its SHA-256, the full change list and a "not yet phone-tested"
+# status. On this fork the Actions token cannot create releases (403),
+# so the release is pre-created via the PAT helper and step 11 uploads
+# to it (create is tried as a fallback).
+#
+# Toolchain stays ZyC Clang 22 (Stage 0/2-proven on this line; SukiSU
+# under Clang 22 is unproven — Voice-A v3 proved it under AOSP
+# r547379/Clang 20). Kernel is built from the exact commit that
+# triggered the run ($GITHUB_SHA).
+#
+# Trigger: manual only (workflow_dispatch).
+
+name: Phoenix Stage 3 DEBUG build (SUSFS + SukiSU-Ultra, camellia)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  SUKISU_SHA: 645ef9860b9b7f900bb5d1b27e224f2c311d39c0
+  SUKISU_COMMITS: "3965"
+  KSU_VERSION: "41150"
+  KSU_EXPECTED_SIZE: "0x35c"
+  KSU_EXPECTED_HASH: "947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef"
+  KSU_PACKAGE_NAME: com.sukisu.nova
+  CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250928-release/Clang-22.0.0git-20250928.tar.gz
+  AK3_SHA: 880c56adb54d6c46062a2fe4242a81a8f0da4d05
+  ZIP_NAME: AnyKernel3-camellia-PhoenixStage3.zip
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: 1. Install build dependencies
+        run: |
+          set -eo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev libncurses-dev \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            python3 git curl zip unzip cpio rsync
+          nproc
+          df -h .
+
+      - name: 2. Download ZyC Clang 22 (Stage 0-proven toolchain)
+        run: |
+          set -eo pipefail
+          mkdir -p "$HOME/toolchains/ZyC-clang-22.0.0"
+          curl -fsSL "$CLANG_URL" -o /tmp/zyc-clang.tar.gz
+          tar -xzf /tmp/zyc-clang.tar.gz -C "$HOME/toolchains/ZyC-clang-22.0.0"
+          "$HOME/toolchains/ZyC-clang-22.0.0/bin/clang" --version | head -2
+          "$HOME/toolchains/ZyC-clang-22.0.0/bin/clang" --version | grep -q 'clang version 22' || { echo "ERROR: ZyC clang is not version 22"; exit 1; }
+          test -x "$HOME/toolchains/ZyC-clang-22.0.0/bin/ld.lld"
+
+      - name: 3. Clone kernel @ triggering commit
+        run: |
+          set -eo pipefail
+          for attempt in 1 2 3; do
+            rm -rf kernel
+            git init -q kernel
+            git -C kernel remote add origin https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414.git
+            if git -C kernel fetch --depth 1 origin "$GITHUB_SHA"; then
+              break
+            fi
+            echo "fetch attempt $attempt failed, retrying..."
+            sleep 10
+          done
+          git -C kernel rev-parse --verify -q FETCH_HEAD >/dev/null || { echo "ERROR: fetch of $GITHUB_SHA failed after 3 attempts"; exit 1; }
+          git -C kernel checkout -q FETCH_HEAD
+          HEAD_SHA="$(git -C kernel rev-parse HEAD)"
+          echo "kernel HEAD: $HEAD_SHA"
+          [ "$HEAD_SHA" = "$GITHUB_SHA" ] || { echo "ERROR: kernel HEAD is not the triggering commit $GITHUB_SHA"; exit 1; }
+
+      - name: 4. VERIFY (pre-build) — phoenix recipe + Stage 1+3 tree present
+        run: |
+          set -eo pipefail
+          # Phoenix BPF 5.10 feature level (Stage 0 gates, unchanged).
+          for sym in BPF_MAP_TYPE_RINGBUF BPF_PROG_TYPE_STRUCT_OPS BPF_PROG_TYPE_TRACING BPF_PROG_TYPE_EXT; do
+            grep -q "$sym" kernel/include/uapi/linux/bpf.h || { echo "ERROR: $sym missing from bpf.h (not the phoenix BPF level)"; exit 1; }
+          done
+          grep -q '5.10.239' kernel/kernel/sys.c || { echo "ERROR: 5.10.239 spoof missing from kernel/sys.c"; exit 1; }
+          grep -q 'bpfloader' kernel/kernel/sys.c || { echo "ERROR: bpfloader missing from kernel/sys.c spoof"; exit 1; }
+          for sym in BPF BPF_SYSCALL CGROUP_BPF BPF_JIT BPF_EVENTS \
+                     NET_CLS_BPF NET_ACT_BPF LWTUNNEL_BPF NETFILTER_XT_MATCH_BPF \
+                     INET_DIAG INET_TCP_DIAG INET_UDP_DIAG SOCK_CGROUP_DATA; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          grep -q '^CONFIG_TOUCHSCREEN_FTS=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_TOUCHSCREEN_FTS off (Tianma panel driver will not link)"; exit 1; }
+          test -f kernel/drivers/input/touchscreen/mediatek/FT8722/include/firmware/fw_sample.i || { echo "ERROR: fw_sample.i missing (FTS driver will not compile)"; exit 1; }
+          grep -q '^CONFIG_TOUCHSCREEN_NT36672C=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: NT36672C panel driver missing"; exit 1; }
+          echo "phoenix recipe OK (BPF level, 5.10.239 spoof, eBPF defconfig, FTS8722)"
+          # Stage 1 (SUSFS kernel patch applied as files).
+          test -f kernel/fs/susfs.c || { echo "ERROR: fs/susfs.c missing (Stage 1 not in tree)"; exit 1; }
+          test -f kernel/include/linux/susfs.h || { echo "ERROR: include/linux/susfs.h missing"; exit 1; }
+          test -f kernel/include/linux/susfs_def.h || { echo "ERROR: include/linux/susfs_def.h missing"; exit 1; }
+          grep -q 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' kernel/fs/Makefile || { echo "ERROR: susfs.o wiring missing from fs/Makefile"; exit 1; }
+          # sys.c precedence (applied choice): SUSFS spoof present AND
+          # BPF daemons exempt, so bpfloader/netd keep 5.10.239.
+          grep -q 'susfs_spoof_uname' kernel/kernel/sys.c || { echo "ERROR: SUSFS uname spoof missing from kernel/sys.c"; exit 1; }
+          grep -q 'uprobestats' kernel/kernel/sys.c || { echo "ERROR: BPF-daemon exemption missing from kernel/sys.c"; exit 1; }
+          echo "Stage 1 OK (SUSFS files present, sys.c BPF-exempt spoof in place)"
+          # Stage 3 wiring (driver clone itself is step 5).
+          grep -q 'obj-$(CONFIG_KSU) += kernelsu/' kernel/drivers/Makefile || { echo "ERROR: kernelsu wiring missing from drivers/Makefile"; exit 1; }
+          grep -q 'source "drivers/kernelsu/Kconfig"' kernel/drivers/Kconfig || { echo "ERROR: kernelsu Kconfig source missing from drivers/Kconfig"; exit 1; }
+          grep -q 'ksu_handle_sys_reboot' kernel/kernel/reboot.c || { echo "ERROR: SUSFS reboot dispatch missing from kernel/reboot.c"; exit 1; }
+          grep -q 'CONFIG_KSU_SUSFS' kernel/kernel/reboot.c || { echo "ERROR: reboot dispatch not gated by CONFIG_KSU_SUSFS"; exit 1; }
+          for sym in EXT4_FS OVERLAY_FS KSU KSU_SUSFS; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          # SukiSU has no hook-backend Kconfig choice (kprobes + sys_enter
+          # tracepoint at runtime): both FinaSU-era symbols must be absent.
+          ! grep -q '^CONFIG_KSU_HOOK_TRACEPOINT=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KSU_HOOK_TRACEPOINT present (SukiSU has no such symbol; Stage 3 defconfig must drop it)"; exit 1; }
+          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KSU_MANUAL_HOOK present (SukiSU has no such symbol)"; exit 1; }
+          ! grep -q '^CONFIG_KPM=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KPM is on (must stay off, round-1 rule)"; exit 1; }
+          test -f kernel/sukisu-compat-4.14-phoenix.patch || { echo "ERROR: sukisu-compat-4.14-phoenix.patch missing at repo root"; exit 1; }
+          test -f kernel/susfs-sukisu-main.patch || { echo "ERROR: susfs-sukisu-main.patch missing at repo root"; exit 1; }
+          echo "Stage 3 wiring OK (drivers, reboot dispatch, defconfig, SukiSU patches present)"
+          # setresuid single-path gate (reguard 2026-12-09): SukiSU hooks
+          # setresuid via its syscall dispatcher (post-commit, 2-arg handler).
+          # The Stage 2 r4 inline call in kernel/sys.c is FinaSU-only and must
+          # be gone, or the handler fires twice (pre-commit with old_uid=ruid).
+          ! grep -q 'ksu_handle_setresuid' kernel/kernel/sys.c || { echo "ERROR: r4 inline ksu_handle_setresuid still in kernel/sys.c (Stage 3 must remove it; SukiSU dispatcher is the single setresuid path)"; exit 1; }
+          test ! -f kernel/finasu-compat-4.14.patch || { echo "ERROR: finasu-compat-4.14.patch still at repo root (Stage 3 deletes it)"; exit 1; }
+          echo "setresuid single-path OK (no inline call in sys.c, FinaSU patch deleted)"
+          # Stage 5 preservation gates (RAM c45cad18 + Gaming 7cf2404f):
+          # Stage 3 swaps only the root driver; every Stage 5 default stays.
+          for sym in CRYPTO_ZSTD IOSCHED_BFQ BFQ_GROUP_IOSCHED; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage5 RAM CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          grep -q 'elevator_get(q, "bfq", false)' kernel/block/elevator.c || { echo "ERROR: Stage5 BFQ mq default missing in elevator.c"; exit 1; }
+          grep -q 'default_compressor = "lz4"' kernel/drivers/block/zram/zram_drv.c || { echo "ERROR: Stage5 zram default compressor is not lz4"; exit 1; }
+          grep -q 'int vm_swappiness = 100;' kernel/mm/vmscan.c || { echo "ERROR: Stage5 vm_swappiness default != 100"; exit 1; }
+          grep -q 'int watermark_scale_factor = 30;' kernel/mm/page_alloc.c || { echo "ERROR: Stage5 watermark_scale_factor != 30"; exit 1; }
+          grep -q 'int dirty_background_ratio = 5;' kernel/mm/page-writeback.c || { echo "ERROR: Stage5 dirty_background_ratio != 5"; exit 1; }
+          grep -q 'int vm_dirty_ratio = 10;' kernel/mm/page-writeback.c || { echo "ERROR: Stage5 vm_dirty_ratio != 10"; exit 1; }
+          grep -q 'sysctl_vfs_cache_pressure __read_mostly = 50;' kernel/fs/dcache.c || { echo "ERROR: Stage5 vfs_cache_pressure != 50"; exit 1; }
+          grep -q 'tunables->up_rate_limit_us = 500;' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 Gaming schedutil big-cluster up_rate_limit 500us missing"; exit 1; }
+          grep -q 'cpumask_test_cpu(6, policy->cpus)' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 Gaming schedutil big-cluster gate missing"; exit 1; }
+          grep -q '#define DEFAULT_DVFS_MARGIN 150' kernel/drivers/misc/mediatek/gpu/ged/src/ged_dvfs.c || { echo "ERROR: Stage5 Gaming GED DVFS margin != 150"; exit 1; }
+          grep -q '#define DEFAULT_GCC_UP_STEP 10' kernel/drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/fbt_cpu.c || { echo "ERROR: Stage5 Gaming FPSGO GCC up_step != 10"; exit 1; }
+          grep -q 'TZCPU_INITCFG_TRIP_1_TEMP.*(68000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/tzcpu_initcfg.h || { echo "ERROR: Stage5 Gaming tzcpu TRIP_1 != 68000"; exit 1; }
+          grep -q 'TZCPU_INITCFG_TRIP_0_TEMP.*(117000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/tzcpu_initcfg.h || { echo "ERROR: tzcpu TRIP_0 sysrst changed (must stay 117000)"; exit 1; }
+          grep -q 'CLATM_INIT_CFG_0_TARGET_TJ.*(78000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/clatm_initcfg.h || { echo "ERROR: Stage5 Gaming ATM TARGET_TJ != 78000"; exit 1; }
+          grep -q 'CLCTM_TARGET_TJ.*(85000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/clatm_initcfg.h || { echo "ERROR: CLCTM skin target changed (must stay 85000)"; exit 1; }
+          grep -q 'temp_th = 68;' kernel/drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/thermal_aware.c || { echo "ERROR: Stage5 Gaming FPSGO thermal_aware temp_th != 68"; exit 1; }
+          echo "Stage 5 RAM+Gaming preservation OK (defconfig, elevator/zram/VM, schedutil/GED/FPSGO/thermal)"
+          # Stage 5 fast-charge pack gates (source, a9bb2801) — filled
+          # 2026-12-10 per STAGE3-REGUARD.md section 7, mirroring
+          # phoenix-stage5.yml @ a9bb2801. AnyKernel3 packages Image.gz
+          # ONLY, so the phone keeps its stock charger DT: the 2.5A step
+          # and the 45C cap MUST be carried by compiled driver clamps,
+          # asserted first. The DT values are kept correct for any future
+          # dtb-flashing flow, but on-device safety does not depend on them.
+          grep -q '#define S5_CHARGE_CC_MAX_UA.2500000' kernel/drivers/power/supply/mediatek/charger/mtk_charger_intf.h || { echo "ERROR: S5_CHARGE_CC_MAX_UA != 2500000"; exit 1; }
+          grep -q '#define S5_CHARGE_CC_HOT_UA.2000000' kernel/drivers/power/supply/mediatek/charger/mtk_charger_intf.h || { echo "ERROR: S5_CHARGE_CC_HOT_UA != 2000000"; exit 1; }
+          grep -q '#define S5_CHARGE_HOT_TEMP_C.45' kernel/drivers/power/supply/mediatek/charger/mtk_charger_intf.h || { echo "ERROR: S5_CHARGE_HOT_TEMP_C != 45"; exit 1; }
+          grep -q 'int s5_charge_cc_cap_ua(struct charger_manager \*info)' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: s5_charge_cc_cap_ua definition missing"; exit 1; }
+          grep -q 'info->battery_temp >= S5_CHARGE_HOT_TEMP_C' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: 45C cap comparison missing"; exit 1; }
+          grep -q 'sw_jeita->cc = s5_charge_cc_cap_ua(info)' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: JEITA cc driver clamp missing"; exit 1; }
+          grep -q 'info->data.ac_charger_current = S5_CHARGE_CC_MAX_UA' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: driver-side ac_charger_current raise missing"; exit 1; }
+          grep -q 'info->data.ac_charger_input_current = S5_CHARGE_CC_MAX_UA' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: driver-side ac input raise missing"; exit 1; }
+          grep -q 'info->data.jeita_temp_t4_to_t5_cc = S5_CHARGE_CC_HOT_UA' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: driver-side JEITA hot cc cap missing"; exit 1; }
+          grep -q 'pdata->charging_current_limit = s5_charge_cc_cap_ua(info)' kernel/drivers/power/supply/mediatek/charger/mtk_switch_charging2.c || { echo "ERROR: final charging-current clamp missing in switch_charging2"; exit 1; }
+          grep -q 'if (uA > 2500000)' kernel/drivers/power/supply/mediatek/charger/mt6362-chg.c || { echo "ERROR: MT6362 ICHG hard cap missing"; exit 1; }
+          grep -q '.ichg = 2500000,' kernel/drivers/power/supply/mediatek/charger/mt6362-chg.c || { echo "ERROR: mt6362 default ichg != 2500000"; exit 1; }
+          grep -q '2500000, 1800000, 1400000, 1200000, 1000000,' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: graduated QC2 thermal array missing"; exit 1; }
+          grep -q 'charger_get_input_current_limit' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: input-current accessor missing"; exit 1; }
+          grep -q 'ac_charger_current = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: ac_charger_current != 2500000 in mt6833.dts"; exit 1; }
+          grep -q 'ac_charger_input_current = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: ac_charger_input_current != 2500000"; exit 1; }
+          grep -q 'jeita_temp_t4_to_t5_cc = <2000000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: JEITA >45C cc != 2000000"; exit 1; }
+          grep -q 'jeita_temp_t3_to_t4_cc = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: JEITA normal cc != 2500000"; exit 1; }
+          grep -q 'temp_t4_thres = <45>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: temp_t4_thres != 45"; exit 1; }
+          grep -q 'temp_t5_thres = <58>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: temp_t5_thres changed (emergency stop must stay 58)"; exit 1; }
+          grep -q 'max_charge_temp = <58>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: max_charge_temp changed (must stay 58)"; exit 1; }
+          grep -q 'ichg = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6360.dtsi || { echo "ERROR: mt6360.dtsi ichg != 2500000"; exit 1; }
+          echo "Stage 5 fast-charge preservation OK (driver clamps carry 2.5A step + 45C cap; DT values correct; 58C stop intact)"
+
+      - name: 5. Clone SukiSU-Ultra @ pin, apply compat + SUSFS wiring, link driver
+        run: |
+          set -eo pipefail
+          rm -rf kernel/KernelSU
+          # Canonical URL: upstream renamed SukiSU-Ultra/SukiSU-Ultra ->
+          # SukiSU-Nova/SukiSU-Nova (old URL 301-redirects; pinned SHA
+          # 645ef986 still resolves there, verified 2026-12-09).
+          git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git kernel/KernelSU
+          git -C kernel/KernelSU checkout -b build "$SUKISU_SHA"
+          COUNT="$(git -C kernel/KernelSU rev-list --count HEAD)"
+          echo "SukiSU-Ultra commit count: $COUNT (expect $SUKISU_COMMITS)"
+          [ "$COUNT" = "$SUKISU_COMMITS" ] || { echo "ERROR: commit count mismatch (KSU_VERSION would not be $KSU_VERSION)"; exit 1; }
+          CALC="$((40000 + COUNT - 2815))"
+          echo "KSU_VERSION computes to: $CALC (expect $KSU_VERSION)"
+          [ "$CALC" = "$KSU_VERSION" ] || { echo "ERROR: KSU_VERSION mismatch"; exit 1; }
+          # Upstream dropped its tags in the rename; re-create the release
+          # tag locally so KSU_VERSION_FULL reads v4.3.0-r2-645ef986@build
+          # (cosmetic only: KSU_VERSION comes from the local count).
+          git -C kernel/KernelSU tag v4.3.0-r2 "$SUKISU_SHA" || true
+          # Phoenix 4.14 compat patch (Voice-A v3-compat-4.14.patch +
+          # phoenix amendments: LSM hlist forced, objsec.h blob offsets,
+          # seccomp cache no-op below 5.9; 34 files / 113 hunks, verified
+          # clean on the pristine pin).
+          git -C kernel/KernelSU apply --check "$GITHUB_WORKSPACE/kernel/sukisu-compat-4.14-phoenix.patch"
+          git -C kernel/KernelSU apply "$GITHUB_WORKSPACE/kernel/sukisu-compat-4.14-phoenix.patch"
+          # KSU-side SUSFS wiring (Voice-A v3 susfs-sukisu-main.patch,
+          # unchanged; applies after the compat patch, as in v3 step 5e).
+          git -C kernel/KernelSU apply --check "$GITHUB_WORKSPACE/kernel/susfs-sukisu-main.patch"
+          git -C kernel/KernelSU apply "$GITHUB_WORKSPACE/kernel/susfs-sukisu-main.patch"
+          git -C kernel/KernelSU diff --stat | tail -3
+          grep -q 'KSU_PHOENIX_LSM_HLIST' kernel/KernelSU/kernel/hook/lsm_hook.c || { echo "ERROR: phoenix LSM hlist amendment missing after patch"; exit 1; }
+          grep -q 'config KSU_SUSFS' kernel/KernelSU/kernel/Kconfig || { echo "ERROR: KSU_SUSFS Kconfig missing after SUSFS wiring patch"; exit 1; }
+          grep -q 'ksu_handle_sys_reboot' kernel/KernelSU/kernel/supercall/dispatch.c || { echo "ERROR: SUSFS reboot dispatch missing in driver"; exit 1; }
+          grep -q 'susfs_is_current_ksu_domain' kernel/KernelSU/kernel/selinux/selinux.c || { echo "ERROR: SUSFS domain helpers missing in driver"; exit 1; }
+          # setresuid: dispatcher registration must be unconditional (no
+          # CONFIG_KSU_SUSFS guard — that guard is FinaSU's, and is why r4
+          # needed the inline call) and the handler must be the 2-arg form.
+          grep -q 'ksu_register_syscall_hook(__NR_setresuid, ksu_hook_setresuid)' kernel/KernelSU/kernel/hook/syscall_hook_manager.c || { echo "ERROR: setresuid dispatcher registration missing in SukiSU"; exit 1; }
+          grep -q 'int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)' kernel/KernelSU/kernel/hook/setuid_hook.c || { echo "ERROR: SukiSU 2-arg setresuid handler missing"; exit 1; }
+          grep -q 'ksu_handle_setresuid(old_uid, current_uid().val)' kernel/KernelSU/kernel/hook/syscall_event_bridge.c || { echo "ERROR: SukiSU post-commit setresuid bridge call missing"; exit 1; }
+          # Driver symlink (commit helper cannot write mode-120000
+          # blobs; recreate exactly as Voice-A base / Stage 2).
+          ln -sfn ../KernelSU/kernel kernel/drivers/kernelsu
+          test -L kernel/drivers/kernelsu
+          test -f kernel/drivers/kernelsu/Kconfig
+          echo "SukiSU-Ultra driver OK (pin $SUKISU_SHA, count $COUNT, compat + SUSFS wiring applied, symlink in place)"
+
+      - name: 6. Add swap (runner headroom, best-effort)
+        run: |
+          set -eo pipefail
+          sudo fallocate -l 10G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=10240 || true
+          sudo chmod 600 /swapfile2 || true
+          sudo mkswap /swapfile2 || true
+          sudo swapon /swapfile2 || true
+          free -h
+          swapon --show || true
+
+      - name: 7. Build Image.gz + dtbs (ZyC recipe + SukiSU preinit)
+        run: |
+          set -eo pipefail
+          cd kernel
+          export PATH="$HOME/toolchains/ZyC-clang-22.0.0/bin:$PATH"
+          export CC=clang
+          export LD=ld.lld
+          clang --version | head -1
+          mkdir -p out
+          make O=out ARCH=arm64 camellia_defconfig 2>&1 | tee "$GITHUB_WORKSPACE/defconfig.log"
+          # SukiSU preinit is conditional on the UAPI headers existing
+          # (Kbuild gates preinit.o/blob.o on the unistd.h wildcard);
+          # there is no KSU_REQUIRE_PREINIT in SukiSU, so step 8 greps
+          # the build log for preinit.o/blob.o instead.
+          make O=out ARCH=arm64 headers_install 2>&1 | tee "$GITHUB_WORKSPACE/headers_install.log"
+          test -f out/usr/include/linux/unistd.h || { echo "ERROR: headers_install did not produce out/usr/include/linux/unistd.h"; exit 1; }
+          make -j"$(nproc --all)" O=out \
+            ARCH=arm64 \
+            CC="clang" \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            KCFLAGS="-Wno-error=default-const-init-var-unsafe" \
+            KSU_EXPECTED_SIZE="$KSU_EXPECTED_SIZE" \
+            KSU_EXPECTED_HASH="$KSU_EXPECTED_HASH" \
+            KSU_PACKAGE_NAME="$KSU_PACKAGE_NAME" \
+            Image.gz dtbs 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          ls -lh out/arch/arm64/boot/Image.gz
+          find out/arch/arm64/boot -name '*.dtb' | head -5 || true
+
+      - name: 8. VERIFY (post-build) — gate, stops the job before packaging on any failure
+        run: |
+          set -eo pipefail
+          grep -F "SukiSU-Ultra version: $KSU_VERSION" build.log || { echo "ERROR: Kbuild did not report SukiSU-Ultra version $KSU_VERSION"; exit 1; }
+          grep -F "preinit/preinit.o" build.log || { echo "ERROR: preinit.o not in build log (preinit is off — headers_install did not take)"; exit 1; }
+          grep -F "preinit/blob.o" build.log || { echo "ERROR: blob.o not in build log (preinit is off)"; exit 1; }
+          grep -F "KernelSU Manager package name: $KSU_PACKAGE_NAME" build.log || { echo "ERROR: manager package name mismatch in build log"; exit 1; }
+          echo "built .config eBPF symbols:"
+          grep -E '^#? ?CONFIG_(BPF|BPF_SYSCALL|CGROUP_BPF|BPF_JIT|BPF_JIT_ALWAYS_ON|BPF_EVENTS|NET_CLS_BPF|NET_ACT_BPF|LWTUNNEL|LWTUNNEL_BPF|NETFILTER_XT_MATCH_BPF|INET_DIAG|INET_TCP_DIAG|INET_UDP_DIAG|SOCK_CGROUP_DATA)[= ]' kernel/out/.config || true
+          for sym in BPF BPF_SYSCALL CGROUP_BPF BPF_JIT BPF_EVENTS \
+                     NET_CLS_BPF NET_ACT_BPF LWTUNNEL LWTUNNEL_BPF NETFILTER_XT_MATCH_BPF \
+                     INET_DIAG INET_TCP_DIAG INET_UDP_DIAG SOCK_CGROUP_DATA; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          ! grep -q '^# CONFIG_BPF_JIT_ALWAYS_ON is not set$' kernel/out/.config || { echo "ERROR: CONFIG_BPF_JIT_ALWAYS_ON explicitly off in built .config"; exit 1; }
+          grep -q '^CONFIG_TOUCHSCREEN_FTS=y$' kernel/out/.config || { echo "ERROR: CONFIG_TOUCHSCREEN_FTS off in built .config"; exit 1; }
+          echo ".config phoenix gates OK (eBPF set, FTS8722 on)"
+          # SukiSU + SUSFS gates (SUSFS stays live; KPM off, no hook-backend symbol).
+          for sym in KSU EXT4_FS OVERLAY_FS KALLSYMS_ALL KPROBES \
+                     KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
+                     KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                     KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          ! grep -q '^CONFIG_KPM=y$' kernel/out/.config || { echo "ERROR: CONFIG_KPM is on (must stay off, round-1 rule)"; exit 1; }
+          ! grep -q '^CONFIG_KSU_HOOK_TRACEPOINT=y$' kernel/out/.config || { echo "ERROR: CONFIG_KSU_HOOK_TRACEPOINT in built .config (symbol must not exist in SukiSU)"; exit 1; }
+          echo ".config SukiSU/SUSFS gates OK (KSU 41150, kprobes+tracepoint hooks, SUSFS + 9 sub-options, KPM off)"
+          # Stage 5 preservation, post-build (mirrors phoenix-stage5.yml gates).
+          for sym in CRYPTO_ZSTD IOSCHED_BFQ BFQ_GROUP_IOSCHED; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage5 CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          grep -q 'elevator_get(q, "bfq", false)' kernel/block/elevator.c || { echo "ERROR: Stage5 BFQ mq default missing in elevator.c"; exit 1; }
+          grep -q 'default_compressor = "lz4"' kernel/drivers/block/zram/zram_drv.c || { echo "ERROR: Stage5 zram default compressor is not lz4"; exit 1; }
+          grep -q 'int vm_swappiness = 100;' kernel/mm/vmscan.c || { echo "ERROR: Stage5 vm_swappiness default != 100"; exit 1; }
+          grep -q 'tunables->up_rate_limit_us = 500;' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 Gaming schedutil default missing post-build"; exit 1; }
+          grep -q '#define DEFAULT_DVFS_MARGIN 150' kernel/drivers/misc/mediatek/gpu/ged/src/ged_dvfs.c || { echo "ERROR: Stage5 Gaming GED margin missing post-build"; exit 1; }
+          grep -q 'TZCPU_INITCFG_TRIP_1_TEMP.*(68000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/tzcpu_initcfg.h || { echo "ERROR: Stage5 Gaming thermal trip missing post-build"; exit 1; }
+          echo ".config Stage 5 RAM+Gaming gates OK"
+          # Stage 5 fast-charge pack gates (built outputs, mirroring
+          # phoenix-stage5.yml @ a9bb2801): charger stack compiled in,
+          # driver clamp symbol present in the built objects (Image.gz
+          # carries the clamps; no dtb is flashed by AK3).
+          for sym in MTK_CHARGER MT6360_PMU_CHARGER MTK_SOFT_HVDCP_2; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          test -f kernel/out/drivers/power/supply/mediatek/charger/mtk_charger.o || { echo "ERROR: mtk_charger.o missing from build output"; exit 1; }
+          grep -aq 's5_charge_cc_cap_ua' kernel/out/drivers/power/supply/mediatek/charger/mtk_charger.o || { echo "ERROR: s5_charge_cc_cap_ua not in built mtk_charger.o"; exit 1; }
+          grep -aq 's5_charge_cc_cap_ua' kernel/out/drivers/power/supply/mediatek/charger/mtk_switch_charging2.o || { echo "ERROR: s5_charge_cc_cap_ua not referenced by built mtk_switch_charging2.o"; exit 1; }
+          grep -q 'sw_jeita->cc = s5_charge_cc_cap_ua(info)' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: JEITA cc clamp missing post-build"; exit 1; }
+          grep -q 'ac_charger_current = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: built tree ac_charger_current != 2500000"; exit 1; }
+          test -f kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb || ls kernel/out/arch/arm64/boot/dts/mediatek/ || { echo "ERROR: no dtb output"; exit 1; }
+          echo "Stage 5 fast-charge gates OK (charger stack on, clamp symbol in built objects, dtb built but not flashed by AK3)"
+          python3 - <<'PYEOF'
+          import re, zlib
+          p = "kernel/out/arch/arm64/boot/Image.gz"
+          data = open(p, "rb").read()
+          print(f"Image.gz size: {len(data)} bytes")
+          assert len(data) > 5_000_000, "Image.gz suspiciously small"
+          d = zlib.decompressobj(31)
+          raw = d.decompress(data)
+          m = re.search(rb"Linux version [ -~]{10,140}", raw)
+          assert m, "kernel banner not found in decompressed image"
+          banner = m.group(0).decode()
+          print("banner:", banner)
+          assert "4.14.357-openela-rc1" in banner, "banner mismatch: wrong base"
+          assert b"5.10.239" in raw, "5.10.239 spoof string not in image"
+          ksu = raw.count(b"KernelSU")
+          print("KernelSU string hits:", ksu)
+          assert ksu > 100, "too few KernelSU strings (driver did not build in)"
+          susfs = raw.count(b"SUSFS")
+          print("SUSFS string hits:", susfs)
+          assert susfs > 0, "no SUSFS strings in the image (SUSFS did not build in)"
+          suki = raw.count(b"SukiSU")
+          print("SukiSU string hits:", suki)
+          assert suki > 0, "no SukiSU strings in the image (wrong driver built in)"
+          assert b"com.sukisu.nova" in raw, "manager package com.sukisu.nova not in image"
+          print("ALL IMAGE CHECKS PASSED")
+          PYEOF
+
+      - name: 9. Package AnyKernel3 zip (Addster09 AK3, as upstream)
+        run: |
+          set -eo pipefail
+          git clone https://github.com/Addster09/AnyKernel3.git AnyKernel3
+          git -C AnyKernel3 checkout "$AK3_SHA"
+          cp kernel/out/arch/arm64/boot/Image.gz AnyKernel3/
+          (cd AnyKernel3 && zip -r9 "../$ZIP_NAME" . -x '*.git*' README.md '*placeholder')
+          unzip -l "$ZIP_NAME"
+          sha256sum "$ZIP_NAME" | tee "$ZIP_NAME.sha256"
+          ls -lh "$ZIP_NAME"
+
+      - name: 10. Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: |
+            ${{ env.ZIP_NAME }}
+            ${{ env.ZIP_NAME }}.sha256
+          if-no-files-found: error
+
+      - name: "11. Publish DEBUG pre-release (standing rule: every build hosted with full changes)"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          SHORT_SHA="$(git -C kernel rev-parse --short=7 HEAD)"
+          TAG="phoenix-debug-$(date -u +%Y%m%d)-${SHORT_SHA}-s3sukisu"
+          ZIP_SHA256="$(cut -d' ' -f1 "$ZIP_NAME.sha256")"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          cat > release-notes.md <<EOF
+          ## DEBUG BUILD — not yet phone-tested
+
+          Phoenix Stage 3 stack build for camellia (Redmi Note 10 5G): SukiSU-Ultra root variant on the Stage 1+2+5 phoenix base (r4 root phone-passed; Stage 5 RAM+Gaming+fast-charge packs included unchanged). This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback if it fails to boot: the Stage 5 fast-charge zip (pre-release phoenix-debug-20261209-a9bb2801-s5charge, phone-proven 2026-12-10 on CherishOS 5.3; r4 root phone-passed 2026-12-09 22:59 CAT), otherwise the Stage 0 zip (AnyKernel3-camellia-PhoenixStage0.zip, run 48263679987).
+
+          - Zip: \`$ZIP_NAME\`
+          - SHA-256: \`$ZIP_SHA256\`
+          - Kernel commit: \`$GITHUB_SHA\` (phoenix base: aLpHa-Git-69 flyme @ a61b2f5c + Stage 0 fixes + Stage 1 SUSFS + Stage 3 driver swap)
+          - Toolchain: ZyC Clang 22.0.0git-20250928 (LLVM=1, upstream build.sh recipe)
+          - Build run: $RUN_URL
+
+          ### Full list of changes in this build
+
+          Phoenix base + Stage 1 (unchanged from Stage 2):
+          - BPF-5.10 backport merge (ba9c8b96) + eBPF defconfig set + 5.10.239 uname spoof for bpfloader/netbpfload/netd (Android 17 BPF gate recipe)
+          - Stage 0 fixes: fw_sample.i restored for FTS8722 (156c1927); CONFIG_LWTUNNEL=y so LWTUNNEL_BPF takes effect (295d5a86)
+          - SUSFS v2.3.0 kernel patch (20 files) with BPF-exempt sys.c spoof precedence: bpfloader/netbpfload/netd/uprobestats always keep 5.10.239; SUSFS uname rule applies to everything else
+
+          Stage 3 (new in this build — root driver swap FinaSU -> SukiSU-Ultra):
+          - SukiSU-Ultra @ 645ef986 (v4.3.0-r2, KSU_VERSION 41150), kprobes + sys_enter tracepoint hooks (no hook-backend Kconfig choice), manager com.sukisu.nova (SukiSU Nova v3.0.0 manager APK; kernel package pin set to com.sukisu.nova so primary crowning matches — Nova kept the same signing cert, size 0x35c / hash 947ae9...; the old Ultra v4.3.0-r2 APK is no longer officially obtainable)
+          - Phoenix 4.14 compat patch (sukisu-compat-4.14-phoenix.patch: 34 files / 113 hunks — Voice-A v3 compat (direct-args syscall hooks, PT_REAL_REGS <4.17 gate, sys_ni_syscall lookup, preinit clone3->clone, SELinux policy ports, cpu_spoof inert on 4.14) plus phoenix amendments proven in Stage 2: LSM hlist layer forced (phoenix LSM is the 5.1+ hlist form backported with BPF-5.10), selinux_cred()/selinux_inode() blob offsets via objsec.h, seccomp cache ops no-oped below 5.9)
+          - KSU-side SUSFS wiring (susfs-sukisu-main.patch, unchanged from Voice-A v3: Kconfig SUSFS block, dispatch.c ksu_handle_sys_reboot, selinux domain helpers, rules.c batch-sid calls); SUSFS contract verified 13/13 against the Stage 1 susfs.h
+          - defconfig: CONFIG_KSU_HOOK_TRACEPOINT removed (symbol does not exist in SukiSU); KSU/KSU_SUSFS/EXT4_FS/OVERLAY_FS unchanged; KPM stays off
+          - kernel/sys.c: Stage 2 r4 inline ksu_handle_setresuid call removed — FinaSU-only (its dispatcher hook is compiled out under CONFIG_KSU_SUSFS); SukiSU registers the setresuid dispatcher hook unconditionally with a post-commit 2-arg handler, so the inline 3-arg call would double-fire it pre-commit with the wrong old_uid. Single setresuid path, gated in CI
+          - Stage 5 preserved unchanged: RAM (zram lz4 default + CRYPTO_ZSTD, VM tuning swappiness 100/watermark 30/dirty 5+10/vfs_cache_pressure 50, BFQ blk-mq default), Gaming (schedutil big-cluster 500us up-rate, GED margin 15%, FPSGO up-step 10, thermal +3C capped) and fast-charge (driver-enforced 2.5A step, 45C JEITA cap via s5_charge_cc_cap_ua, MT6362 ICHG hard cap 2500000 uA, 58C stop intact; a9bb2801) — CI gates fail if any Stage 5 default is lost
+          - finasu-compat-4.14.patch deleted from repo root (replaced by sukisu-compat-4.14-phoenix.patch)
+          - Upstream note: SukiSU-Ultra repo renamed to SukiSU-Nova/SukiSU-Nova and tags dropped; driver cloned from the canonical URL at the pinned SHA (3965 commits -> 41150), v4.3.0-r2 tag re-created locally for the version string
+          - SUSFS reboot dispatch in kernel/reboot.c unchanged (signature matches SukiSU dispatch.c)
+
+          ### Phone test (pending — this build is not phone-tested yet)
+
+          - [ ] Back up current boot image; verify zip SHA-256; flash; boots to Android
+          - [ ] Install SukiSU_Nova_v3.0.0_35000-arm64-v8a-release.apk (SHA-256 1202adb835a64d8b3df703da7884a2966f8728c131cffb29fb5f48d31d81ac85; uninstall the FinaSU manager (me.yuki.fina) and any com.sukisu.ultra manager first — they will not work with this kernel). Expect the manager to show kernel 41150 against its own 35000 numbering — cosmetic, not a mismatch (same signing cert, UAPI 6)
+          - [ ] SukiSU Nova manager v3.0.0 (com.sukisu.nova) recognised — dmesg shows the manager crowned for com.sukisu.nova, Working status in manager; root grant prompt works; su shell works
+          - [ ] Module install + reboot; module active; root survives reboot
+          - [ ] SUSFS: sus_path hide, sus_kstat spoof, uname spoof (apps), /proc/cmdline spoof, kallsyms symbol hiding
+          - [ ] SELinux hide: registration in dmesg, no avc denials storm, enforcing still on
+          - [ ] Android 17 BPF gate (A17 ROM): bpfloader/netd load BPF cleanly, networking works, uname for netd still 5.10.239 even with a SUSFS uname rule set
+          - [ ] Regressions: 60/90Hz switching, touch after wake, fingerprint, cameras, audio/mic, telephony/data/Wi-Fi/BT, charging, idle drain
+          - [ ] Stage 5 spot-checks still hold: zram compressor lz4 (cat /sys/block/zram0/comp_algorithm), BFQ scheduler active, no new thermal throttling vs Stage 5 zip
+          - [ ] dmesg kprobe registrations clean (input_event, slow_avc_audit, sys_reboot; no "failed to register" lines); manager fd installs on first launch (setresuid single-path proof)
+          - [ ] Fast-charge spot-check: charge current >2.0A battery-side below 45C, <=2000mA at/above 45C, battery temp <=45C, no JEITA flapping (full thermal run already passed on a9bb2801)
+          - [ ] On failure: capture last_kmsg/ramoops + dmesg, restore Stage 5 (or Stage 0) zip, bisect driver swap vs base
+          EOF
+          # This fork's Actions token can upload release assets but is
+          # refused release creation (403 "Resource not accessible by
+          # integration"), so the release is normally pre-created via the
+          # PAT helper and this step uploads to it. Try create first so
+          # the workflow still works standalone where creation is allowed.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG pre-created - uploading assets"
+            gh release upload "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          elif gh release create "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
+              --prerelease \
+              --title "Phoenix Stage 3 SukiSU DEBUG build ${SHORT_SHA} — NOT phone-tested yet" \
+              --notes-file release-notes.md; then
+            echo "Created and published debug pre-release: $TAG"
+          else
+            echo "Release $TAG does not exist and creation was refused." >&2
+            echo "Pre-create it with the PAT helper (create-release), then re-run this job or upload the artifact manually." >&2
+            exit 1
+          fi
+          echo "Published debug pre-release: $TAG"
+          echo "### Debug pre-release: $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 12. Upload build logs on failure (diagnosis survives the run)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage3-failure-logs
+          path: |
+            build.log
+            defconfig.log
+            headers_install.log
+          if-no-files-found: ignore
