@@ -37,6 +37,7 @@
 #endif
 #include "binder_alloc.h"
 #include "binder_trace.h"
+#include <linux/rekernel_hooks.h> /* Stage 9 Re-Kernel hooks */
 
 struct list_lru binder_alloc_lru;
 
@@ -460,6 +461,11 @@ static struct binder_buffer *binder_alloc_new_buf_locked(
 
 	/* Pad 0-size buffers so they get assigned unique addresses */
 	size = max(size, sizeof(void *));
+
+	/* Stage 9 Re-Kernel: async-space pressure warning point
+	 * (alloc->mutex held, size final) — the vendor-hook
+	 * observation point. No-op with CONFIG_REKERNEL off. */
+	rekernel_binder_alloc_hook(size, alloc, is_async);
 
 	if (is_async && alloc->free_async_space < size) {
 		binder_alloc_debug(BINDER_DEBUG_BUFFER_ALLOC,

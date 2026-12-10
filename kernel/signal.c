@@ -34,6 +34,7 @@
 #include <linux/tracehook.h>
 #include <linux/capability.h>
 #include <linux/freezer.h>
+#include <linux/rekernel_hooks.h> /* Stage 9 Re-Kernel hooks */
 #include <linux/pid_namespace.h>
 #include <linux/nsproxy.h>
 #include <linux/user_namespace.h>
@@ -1078,6 +1079,13 @@ static int __send_signal(int sig, struct siginfo *info, struct task_struct *t,
 	result = TRACE_SIGNAL_ALREADY_PENDING;
 	if (legacy_queue(pending, sig))
 		goto ret;
+
+	/* Stage 9 Re-Kernel: the signal passed prepare_signal() and
+	 * is about to be queued (sighand lock held) — the
+	 * android_vh_do_send_sig_info observation point. The hook
+	 * filters to fatal signals on frozen tasks and is
+	 * atomic-safe. No-op with CONFIG_REKERNEL off. */
+	rekernel_signal_hook(sig, current, t);
 
 	result = TRACE_SIGNAL_DELIVERED;
 	/*

@@ -645,3 +645,18 @@ CONFIG_KSM=y
 # is gated post-build on jump_label.o referencing
 # system_power_efficient_wq (asm-goto probe in top Makefile).
 CONFIG_JUMP_LABEL=y
+
+# Stage 9 Re-Kernel (6.6 S8; Sakion-Team/Re-Kernel v11.7
+# @ac08296, the exact source 6.6 Stage 8 used): built-in (=y)
+# because phoenix AK3 is image-only — 6.6 shipped rekernel.ko
+# in the ramdisk. Re-Kernel reports binder/signal/network
+# events on frozen apps to a userspace freezer daemon (e.g.
+# NoActive) over generic netlink so frozen apps unfreeze on
+# demand instead of being LMK-killed. REKERNEL_NETWORK and
+# REKERNEL_LEGACY_NETLINK stay off, exactly as on 6.6: the
+# netfilter monitor is compiled in and uids opt in at runtime
+# via MONITOR_NET; generic netlink is the transport. The 4.14
+# port wires the binder/signal hooks as direct calls (no GKI
+# vendor hooks on this tree); see drivers/rekernel/Kconfig
+# and include/linux/rekernel_hooks.h.
+CONFIG_REKERNEL=y

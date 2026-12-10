@@ -1,0 +1,49 @@
+menu "Re:Kernel"
+
+config REKERNEL
+	bool "Re:Kernel built-in"
+	depends on ANDROID_BINDER_IPC && NET
+	default n
+	help
+	  Re:Kernel reports binder, signal and network events on
+	  frozen apps to a userspace freezer daemon (e.g. NoActive)
+	  over generic netlink, so frozen apps unfreeze on demand
+	  instead of being LMK-killed.
+
+	  Source: Sakion-Team/Re-Kernel v11.7 @ac08296, the exact
+	  source the 6.6 Voice Stage 8 build used. Upstream ships
+	  it as a loadable module; phoenix builds it built-in (=y)
+	  because the AnyKernel3 zip is image-only. The binder and
+	  signal hooks are direct calls (this 4.14 tree has no GKI
+	  vendor hooks); see drivers/rekernel/rekernel_binder.c.
+
+config REKERNEL_NETWORK
+	bool "Re:Kernel NetReceive unfreeze support"
+	depends on REKERNEL
+	default n
+	help
+	  Allow ReKernel to listen to network activity then send
+	  signal to tombstone.
+
+	  Kept for upstream parity and left off, exactly as on
+	  6.6 Stage 8: the netfilter monitor is compiled in with
+	  REKERNEL and uids opt in at runtime via the
+	  MONITOR_NET generic-netlink command, so this symbol
+	  currently has no build effect.
+
+config REKERNEL_LEGACY_NETLINK
+	bool "Re:Kernel legacy raw-netlink transport"
+	depends on REKERNEL
+	default n
+	help
+	  Use the legacy raw-netlink transport (fixed family
+	  units 22-25, USER_PORT 100) instead of the default
+	  Generic Netlink transport. Enable this only for
+	  compatibility with an older userspace daemon that has
+	  not been updated to resolve the "rekernel" Generic
+	  Netlink family by name.
+
+	  Not wired on this 4.14 tree (the legacy path also uses
+	  the 5.6+ proc_ops API); generic netlink is the
+	  transport, as on 6.6 Stage 8. Leave off.
+endmenu
