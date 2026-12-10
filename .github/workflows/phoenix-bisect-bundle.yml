@@ -1,0 +1,36 @@
+name: Phoenix stage bisect bundle
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: flyme
+      - name: Download and verify stage zips
+        run: |
+          set -euo pipefail
+          mkdir -p bundle/zips
+          while IFS=$'\t' read -r label name sha url; do
+            echo "== $label $name"
+            curl -sL --fail -o "bundle/zips/$name" "$url"
+            echo "$sha  bundle/zips/$name" | sha256sum -c -
+          done < bisect-bundle/stages.tsv
+      - name: Assemble bundle
+        run: |
+          set -euo pipefail
+          cp bisect-bundle/MANIFEST.txt bisect-bundle/TEST-ORDER.txt bundle/
+          cd bundle
+          TZ=UTC touch -t 202612100000 MANIFEST.txt TEST-ORDER.txt zips/*.zip
+          zip -0 -X ../phoenix-stage-bisect-bundle.zip MANIFEST.txt TEST-ORDER.txt zips/*.zip
+          cd ..
+          sha256sum phoenix-stage-bisect-bundle.zip | tee phoenix-stage-bisect-bundle.zip.sha256
+          ls -la phoenix-stage-bisect-bundle.zip
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload phoenix-bisect-bundle-20261210 phoenix-stage-bisect-bundle.zip phoenix-stage-bisect-bundle.zip.sha256 --clobber

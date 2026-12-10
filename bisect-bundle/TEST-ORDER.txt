@@ -1,0 +1,80 @@
+PHOENIX STAGE BISECT - TEST ORDER
+==================================
+Goal: find the FIRST stage that fails to boot. Stages are cumulative, so the
+first failure names the guilty stage; every stage before it is cleared.
+
+BEFORE YOU START
+- Charge above 50%. Keep the Stage 5 zip (AnyKernel3-camellia-PhoenixStage5Charge.zip)
+  and your boot backup reachable - Stage 5 is the phone-proven restore.
+- Verify each zip's SHA-256 against MANIFEST.txt before flashing it (Termux: sha256sum <file>).
+- Flash from recovery using HARDWARE KEYS ONLY to enter recovery (Vol+ + Power).
+  NEVER use "reboot recovery" commands - they brick devices in debug testing.
+- Flash one stage at a time, in this exact ascending order:
+    Stage 6 -> 7 -> 8 -> 9 -> 10 -> 11v1 -> 11v2 -> 12 -> 13 -> 14 -> 15 -> 16 -> 17
+  (Stage 17-no7fix is included for reference only - it is already known not to boot;
+  do not spend a flash on it unless asked.)
+
+AFTER EACH FLASH
+1. Reboot to Android. Give it a full 2 minutes.
+2. PASS signs: lockscreen/home appears with display on.
+3. In Termux run:  uname -r
+   Confirm the string matches the stage you just flashed.
+4. Open the FinaSU manager: root must show Working (33174) on Stages 11v1 and later
+   (Stages 6-10 are SukiSU-era builds - use the Nova manager there, or just judge boot).
+5. If it boots: note PASS next to the stage below and flash the NEXT stage.
+   Do not skip stages - skipping breaks the bisection.
+
+AT THE FIRST STAGE THAT FAILS TO BOOT - STOP
+1. Do NOT flash anything else yet. The crash record (pstore) is the evidence.
+2. Restore Android first: enter recovery with hardware keys and flash the
+   Stage 5 zip (AnyKernel3-camellia-PhoenixStage5Charge.zip), OR restore your
+   boot backup image. Either returns you to the phone-proven kernel.
+3. Once Android boots, capture pstore BEFORE any other flash. In Termux:
+     su -c 'sh /sdcard/Download/collect-pstore.sh bisect-<stage>'
+   Example for a Stage 9 failure:  collect-pstore.sh bisect-9
+   This copies the records to Download/pstore-bisect-<stage>/.
+   (If collect-pstore.sh is not in Download, copy /sys/fs/pstore/ manually
+   into a new folder Download/pstore-bisect-<stage>/ and zip it.)
+4. Send Meliodas: the pstore folder + which stage failed + what the screen did
+   (black screen / logo hang / boot loop / recovery drop).
+5. That stage is the guilty one. Do not continue the sequence - the fix build
+   (no7fix r2 line, regulator round-2 fix) will be aimed at it.
+
+KNOWN CRASH SIGNATURE (Stage 17 / no7fix)
+- Black screen within seconds of boot; display never lights.
+- Pstore shows a regulator oops at ~3s in the display path
+  (regulator_get_voltage via mm_apply_vcore / mtk_dsi probe), sometimes a
+  second oops ~30s later in the GPU power thread (mt_gpufreq).
+- If your first failing stage shows this same signature, the probe-timing flip
+  lives in that stage's delta. If the trace differs, send it anyway - it names
+  the next suspect.
+
+DTB WARNING - READ BEFORE FLASHING BACK DOWN
+- Stages 8 and later ship dtb.img inside the zip; flashing one REPLACES the
+  device tree on the phone.
+- Stages 5-7 zips do NOT carry dtb.img, so flashing back below Stage 8 with
+  only a Stage 6/7 zip leaves the Stage 8+ DTB in place.
+- To return fully to stock DTB: flash the Stage 5 zip OR restore your boot
+  backup image (boot-pre-s17.img / boot_a backup). The Stage 5 restore in
+  step 2 above already does this correctly - always restore via Stage 5 or
+  the backup, never via a Stage 6/7 zip alone.
+
+NOTES
+- Stage 16 carries the CPU OC experiment (A76 2.5GHz / A55 2.3GHz at stock
+  voltage). If Stage 16 boots but is unstable under load (freezes, reboots
+  while gaming), that is a different verdict from a boot failure - report it
+  as "boots, unstable under load" and capture pstore the same way.
+- Stage 12 (BBG) protects the super partition: flashing these kernel zips
+  from recovery is fine; do not flash system/vendor from Android root.
+- Stage 18 is NOT in this bundle: it carries the same latent regulator bug.
+  Do not test it.
+- no7fix r2 (regulator round-2 fix) is building separately. Once your bisect
+  names the guilty stage, r2 (or its successor) is the fix candidate.
+
+VERDICT LOG (fill in as you go)
+  Stage 6  : ____   Stage 11v1: ____   Stage 15: ____
+  Stage 7  : ____   Stage 11v2: ____   Stage 16: ____
+  Stage 8  : ____   Stage 12  : ____   Stage 17: KNOWN FAIL
+  Stage 9  : ____   Stage 13  : ____
+  Stage 10 : ____   Stage 14  : ____
+  First failing stage: ______   Screen behaviour: ______________

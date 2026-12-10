@@ -1,0 +1,96 @@
+PHOENIX STAGE BISECT BUNDLE - MANIFEST
+Built 2026-12-10. Debug builds, not phone-tested (except Stage 5 baseline).
+Every zip SHA-256 verified against its GitHub release asset digest at bundle time.
+
+Stage 5 fast-charge pack (RAM+Gaming+2.5A charge) - PHONE-PROVEN baseline
+  file: AnyKernel3-camellia-PhoenixStage5Charge.zip
+  size: 14229293 bytes
+  sha256: 368d4b291c71a5986da7029078a8db5cc59917bfc0193226a1ee38d9f0917d35
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261209-a9bb2801-s5charge
+
+Stage 6 NET (BBR/fq_codel/IPSet/nftables)
+  file: AnyKernel3-camellia-PhoenixStage6.zip
+  size: 14406981 bytes
+  sha256: 06adf16096edb8c8a5ccabd71e27a91cc8198f44c9e2d90b1ea079c0f7d5891e
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-95d9ad3-s6net
+
+Stage 7 KSM + power-efficient WQ (JUMP_LABEL on)
+  file: AnyKernel3-camellia-PhoenixStage7.zip
+  size: 14498875 bytes
+  sha256: b5a679e00c6a91d530d5ce42fa6703bf95ef1e8193a465d20cb611e7fbe0e8fa
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-ee87d45-s7ksm
+
+Stage 8 ramoops (first zip shipping dtb.img)
+  file: AnyKernel3-camellia-PhoenixStage8.zip
+  size: 14539102 bytes
+  sha256: 9a3a292c30bbf5474a8d14ae73cc9657b2defb6b4fafea8a78d6fd81c4778cc5
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-c0585c1-s8ramoops
+
+Stage 9 Re-Kernel
+  file: AnyKernel3-camellia-PhoenixStage9.zip
+  size: 14547196 bytes
+  sha256: be303ce93806673b4fd52736636373426db993d2faf419f6ea1cdd7ea34425fe
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-40f7e58-s9rekernel
+
+Stage 10 governors (Reflex/Vorpal/KProfiles)
+  file: AnyKernel3-camellia-PhoenixStage10.zip
+  size: 14558019 bytes
+  sha256: e4f57d526ecf6414c6c0c58a60478b60ececef862e28e59b1088752e1d8f95cd
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-afe4ca3-s10gov
+
+Stage 11 v1 FinaSU restore
+  file: AnyKernel3-camellia-PhoenixStage11v1-FinaSU.zip
+  size: 14564934 bytes
+  sha256: 6f35c30a899adaace245e8f15d6a0ace562a971f272022cc8c75c472a71f50dc
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-9582048-s11v1finasu
+
+Stage 11 v2 NoMount on FinaSU
+  file: AnyKernel3-camellia-PhoenixStage11v2-FinaSU-NoMount.zip
+  size: 14582687 bytes
+  sha256: 92ddf18012563bdd4a25c7b4f04596171433250a2c164134421a6292e69896ef
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-67f5ad8-s11v2nomount
+
+Stage 12 BBG (super partition protected)
+  file: AnyKernel3-camellia-PhoenixStage12.zip
+  size: 14584426 bytes
+  sha256: 80bec6d1b4f4bef4a0368229ab64f5846425287593c58cef008925526c90fb8e
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-aabe395-s12bbg
+
+Stage 13 BTF
+  file: AnyKernel3-camellia-PhoenixStage13.zip
+  size: 16666848 bytes
+  sha256: dd2456eb2ff1e0e68f2f79f352e6031ebdeb67fe49218756f723046566346581
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-311691f-s13btf
+
+Stage 14 CAKE
+  file: AnyKernel3-camellia-PhoenixStage14.zip
+  size: 16680391 bytes
+  sha256: 5c7494cf6df24e34bfb10185d64dfa2ae4c4cb00637a336d45fc28130d3dd709
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-495bc7b-s14cake
+
+Stage 15 Droidspaces (SYSVIPC held)
+  file: AnyKernel3-camellia-PhoenixStage15.zip
+  size: 16728468 bytes
+  sha256: 72149cb8a207f020651f2af0a4080bb43856c541d140af74644a96dd6693e9db
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-8bcfdd7-s15droid
+
+Stage 16 CPU OC EXPERIMENT (A76 2.5GHz/A55 2.3GHz stock voltage)
+  file: AnyKernel3-camellia-PhoenixStage16-OCEXP.zip
+  size: 16729274 bytes
+  sha256: 7be6806dbfa21f662f37cc1704210a7c1d45e98412d5805763eabeab534ba11b
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-a518546-s16ocexp
+
+Stage 17 Voice-A v4 branding - KNOWN: does not boot
+  file: AnyKernel3-camellia-VoiceA-v4.zip
+  size: 16728478 bytes
+  sha256: 7dbec70c52cbcc647ff724ceee44a0fafa12e0be0346a11e639ebc1f0dd49e91
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-cb37f79-s17branding
+
+Stage 17 minus Stage 7 + regulator round-1 fix - KNOWN: does not boot
+  file: AnyKernel3-camellia-VoiceA-v4-no7fix.zip
+  size: 16630962 bytes
+  sha256: b73cf938e7acc5684a76588d7461a4f66881bc50b24521b5faad7dd98b1515ca
+  release: https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414/releases/tag/phoenix-debug-20261210-bac5bf3-s17no7fix
+
+Excluded on purpose: Stage 18 (SukiSU v5) - carries the same latent regulator bug, do not test.
+no7fix r2 (regulator round-2 fix) is building separately and will be the fix candidate once the guilty stage is named.
