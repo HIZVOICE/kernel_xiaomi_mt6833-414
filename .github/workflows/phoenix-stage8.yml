@@ -638,6 +638,14 @@ jobs:
           print("Stage 8 decompiled-dtb numeric gates OK (reg 0x60000000+0x100000, record/console/pmsg 0x20000, ftrace 0, ecc 16, __symbols__)")
           PYEOF
           echo "Stage 8 ramoops dtb gates OK (ram.o built, dtb decompiles with ramoops@60000000 1MB + __symbols__)"
+          # Symbol-level proof the ramoops driver + pstore console/pmsg
+          # paths linked into vmlinux (System.map carries statics).
+          test -f kernel/out/System.map || { echo "ERROR: System.map missing from build output"; exit 1; }
+          grep -q ' persistent_ram_new' kernel/out/System.map || { echo "ERROR: persistent_ram_new not in System.map"; exit 1; }
+          grep -q ' ramoops_probe' kernel/out/System.map || { echo "ERROR: ramoops_probe not in System.map"; exit 1; }
+          grep -q ' pstore_register_console' kernel/out/System.map || { echo "ERROR: pstore_register_console not in System.map (PSTORE_CONSOLE path missing)"; exit 1; }
+          grep -q ' pstore_register_pmsg' kernel/out/System.map || { echo "ERROR: pstore_register_pmsg not in System.map (PSTORE_PMSG path missing)"; exit 1; }
+          echo "Stage 8 symbol gates OK (persistent_ram_new, ramoops_probe, pstore console+pmsg registration in System.map)"
           python3 - <<'PYEOF'
           import re, zlib
           p = "kernel/out/arch/arm64/boot/Image.gz"
@@ -670,10 +678,14 @@ jobs:
           assert b"pages_sharing" in raw, "pages_sharing string not in image (ksm.o did not build in)"
           assert b"system_power_efficient_wq" in raw, "system_power_efficient_wq string not in image"
           print("Stage 7 image strings OK (pages_shared, pages_sharing, system_power_efficient_wq)")
-          assert b"console-ramoops" in raw, "console-ramoops string not in image (pstore console did not build in)"
-          assert b"pmsg-ramoops" in raw, "pmsg-ramoops string not in image (pstore pmsg did not build in)"
+          # pstore file names (console-ramoops-0 etc.) are built at
+          # runtime in fs/pstore/inode.c ("%s-%s-%lld" over
+          # pstore_type_names + psi name), so no "console-ramoops"
+          # literal exists in the image (run 48489830189). Gate the
+          # literals that do exist, plus System.map symbols below.
           assert raw.count(b"ramoops") > 5, "too few ramoops strings in image (ram.o did not build in)"
-          print("Stage 8 image strings OK (console-ramoops, pmsg-ramoops, ramoops)")
+          assert raw.count(b"pstore") > 5, "too few pstore strings in image (pstore did not build in)"
+          print("Stage 8 image strings OK (ramoops, pstore)")
           print("ALL IMAGE CHECKS PASSED")
           PYEOF
 
