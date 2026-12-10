@@ -2984,7 +2984,13 @@ static int __init setup_fail_page_alloc(char *str)
 }
 __setup("fail_page_alloc=", setup_fail_page_alloc);
 
-static bool should_fail_alloc_page(gfp_t gfp_mask, unsigned int order)
+/* Stage 13 (BTF): de-staticised (upstream 5.10 form). As a
+ * static function clang inlines it into the alloc paths and
+ * pahole encodes no BTF FUNC for it, so the BPF verifier
+ * error-injection BTF_ID(func, should_fail_alloc_page) cannot
+ * resolve (runs 48527743681, 48529763273). A global function
+ * gets a concrete DWARF subprogram and a BTF FUNC entry. */
+bool should_fail_alloc_page(gfp_t gfp_mask, unsigned int order)
 {
 	if (order < fail_page_alloc.min_order)
 		return false;

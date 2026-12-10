@@ -73,4 +73,11 @@ static inline bool should_failslab(struct kmem_cache *s, gfp_t gfpflags)
 }
 #endif /* CONFIG_FAILSLAB */
 
+#ifdef CONFIG_FAIL_PAGE_ALLOC
+/* Stage 13 (BTF): prototype for the de-staticised
+ * should_fail_alloc_page in mm/page_alloc.c (see there). The
+ * FAIL_PAGE_ALLOC=n stub stays local to page_alloc.c. */
+extern bool should_fail_alloc_page(gfp_t gfp_mask, unsigned int order);
+#endif
+
 #endif /* _LINUX_FAULT_INJECT_H */
