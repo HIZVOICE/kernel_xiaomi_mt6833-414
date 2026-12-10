@@ -1889,14 +1889,17 @@ jobs:
           suki = raw.count(b"SukiSU")
           print("SukiSU string hits:", suki)
           assert suki > 0, "no SukiSU strings in the image (wrong driver built in)"
-          assert b"SukiSU-Ultra" in raw, "SukiSU-Ultra banner not in image (wrong driver built in)"
           assert b"com.sukisu.nova" in raw, "manager package com.sukisu.nova not in image"
-          # FinaSU discrimination: the FinaSU build-log banner
-          # ("KernelSU version: 33174") must be absent; driver
-          # discrimination rests on the SukiSU-Ultra 41150
-          # build-log gate + manager package assert above.
+          # "SukiSU-Ultra" is a Kbuild echo, not a compiled-in
+          # literal (run 48567829151: SukiSU hits=1, no
+          # SukiSU-Ultra literal) — driver discrimination rests
+          # on the SukiSU-Ultra 41150 + manager-package
+          # build-log gates above plus com.sukisu.nova here
+          # (the Stage 3-proven image gates).
+          print("v4.3.0-r2 hits (informational):", raw.count(b"v4.3.0-r2"))
+          print("645ef986 hits (informational):", raw.count(b"645ef986"))
           print("FinaSU hits (informational):", raw.count(b"FinaSU"))
-          print("SukiSU image strings OK (SukiSU-Ultra + com.sukisu.nova present, 41150 gated in build log)")
+          print("SukiSU image strings OK (SukiSU + com.sukisu.nova present, 41150 gated in build log)")
           assert raw.count(b"NoMount") >= 2, "too few NoMount strings in image (nomount.o did not build in)"
           assert b"nomount" in raw, "nomount key-type name not in image"
           assert b"Loaded successfully" in raw, "NoMount init success string not in image"
@@ -2087,7 +2090,7 @@ jobs:
           - finasu-compat-4.14.patch + susfs-setresuid-inline-phoenix.patch deleted from repo root (replaced / superseded; git history and the Stage 17 head retain them for the v4 fallback).
           - README.md updated for the v5 variant (both variants documented: v4 FinaSU / v5 SukiSU); build.sh local zip name -> VoiceA-v5; CI packaging: zip AnyKernel3-camellia-VoiceA-v5.zip and the packaged AK3 anykernel.sh kernel.string branded "Voice-A v5 SukiSU variant for camellia (Phoenix Stage 18, DEBUG - OC EXPERIMENT inherited, not phone-tested)".
           - SUSFS reboot dispatch in kernel/reboot.c unchanged (signature matches SukiSU dispatch.c). No panel/screen driver changes; SUSFS v2.3.0 unchanged; no -O3.
-          - CI gates (new): SukiSU wiring (defconfig without HOOK_TRACEPOINT, SukiSU patches present, FinaSU patches gone, LSM hlist framework), setresuid single-path both ways, driver pin 3965->41150 + compat/SUSFS apply + dispatcher gates, resolved-.config SukiSU set, build-log SukiSU-Ultra 41150 + manager package gates, built-.config SukiSU/SUSFS set (HOOK_TRACEPOINT absent, KPM off), VoiceA-v5 banner/utsrelease/kernelrelease proofs, SukiSU image markers (SukiSU-Ultra + com.sukisu.nova) — plus all Stages 5-17 preservation gates (pahole v1.22/BTF, CAKE, Droidspaces incl. SYSVIPC hold, OC tops + thermal, NoMount, BBG, governors, NET, dtb.img delivery) carried forward.
+          - CI gates (new): SukiSU wiring (defconfig without HOOK_TRACEPOINT, SukiSU patches present, FinaSU patches gone, LSM hlist framework), setresuid single-path both ways, driver pin 3965->41150 + compat/SUSFS apply + dispatcher gates, resolved-.config SukiSU set, build-log SukiSU-Ultra 41150 + manager package gates, built-.config SukiSU/SUSFS set (HOOK_TRACEPOINT absent, KPM off), VoiceA-v5 banner/utsrelease/kernelrelease proofs, SukiSU image markers (SukiSU + com.sukisu.nova) — plus all Stages 5-17 preservation gates (pahole v1.22/BTF, CAKE, Droidspaces incl. SYSVIPC hold, OC tops + thermal, NoMount, BBG, governors, NET, dtb.img delivery) carried forward.
 
           Stage 16 CPU OC EXPERIMENT (unchanged from Stage 16 a518546, CI-gated — the EXPERIMENT warning above applies in full):
           - FY-segment tops at stock voltage: A76 (cpu6-7) 2203000 -> 2500000 @ 105000 (1.0500V), A55 (cpu0-5) 2000000 -> 2300000 @ 100000 (1.0000V), in mtk_cpufreq_opp_table.h + mtk_cpufreq_opp_pv_table.h (cpufreq_v1 mt6833 consumer tables; policy max = opp_tbl[0], MCUPM pv record edited consistently). All lower ladder steps, every voltage (144 VOLT defines, max 105000), B20G/B24G segments and CCI unchanged. GPU stock (GPUOP 1068000). Thermal caps untouched: tzcpu sysrst 117000, CLCTM skin 85000, TRIP_1 68000, ATM 78000.
