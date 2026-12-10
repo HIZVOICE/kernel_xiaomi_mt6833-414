@@ -422,6 +422,14 @@ jobs:
           grep -q 'rekernel_skb_to_full_sk' kernel/drivers/rekernel/rekernel_netfilter.c || { echo "ERROR: skb_to_full_sk 4.14 compat helper missing"; exit 1; }
           grep -q 'ipv6_find_hdr(socket_buffer, &thoff, -1, &frag_off, &fragflg)' kernel/drivers/rekernel/rekernel_netfilter.c || { echo "ERROR: ipv6_find_hdr fragflg adaptation missing"; exit 1; }
           grep -q 'NF_IP_PRI_SELINUX_LAST' kernel/drivers/rekernel/rekernel_netfilter.c || { echo "ERROR: netfilter SELinux-last priority missing"; exit 1; }
+          # Generic netlink transport proof: this tree has no
+          # GENERIC_NETLINK config symbol — genetlink.o is obj-y
+          # unconditionally (net/netlink/Makefile). Gate the
+          # source wiring here and the built object in step 8
+          # (run 48497717785 proved the symbol absent while
+          # REKERNEL/ANDROID_BINDER_IPC resolved =y).
+          grep -q 'genetlink.o' kernel/net/netlink/Makefile || { echo "ERROR: genetlink.o missing from net/netlink/Makefile"; exit 1; }
+          grep -q 'int genl_register_family(struct genl_family \*family);' kernel/include/net/genetlink.h || { echo "ERROR: genl_register_family missing from genetlink.h"; exit 1; }
           echo "Stage 9 Re-Kernel source/wiring gates OK (v11.7 @ac08296 built-in, direct-call hooks, binder struct move, genl/netfilter 4.14 adaptations)"
 
       - name: 5. Clone SukiSU-Ultra @ pin, apply compat + SUSFS wiring, link driver
@@ -533,15 +541,14 @@ jobs:
           done
           echo "Stage 8 ramoops resolved-.config gates OK (PSTORE/PSTORE_RAM/PSTORE_CONSOLE/PSTORE_PMSG =y)"
           echo "Stage 9 resolved .config (Re-Kernel):"
-          grep -E '^CONFIG_(REKERNEL|REKERNEL_NETWORK|REKERNEL_LEGACY_NETLINK|ANDROID_BINDER_IPC|GENERIC_NETLINK|CGROUPS|TRACEPOINTS)=' out/.config || true
+          grep -E '^CONFIG_(REKERNEL|REKERNEL_NETWORK|REKERNEL_LEGACY_NETLINK|ANDROID_BINDER_IPC|CGROUPS|TRACEPOINTS)=' out/.config || true
           grep -q '^CONFIG_REKERNEL=y$' out/.config || { echo "ERROR: CONFIG_REKERNEL dropped in resolved .config (ANDROID_BINDER_IPC/NET dependency unmet)"; exit 1; }
           grep -q '^CONFIG_ANDROID_BINDER_IPC=y$' out/.config || { echo "ERROR: CONFIG_ANDROID_BINDER_IPC not =y in resolved .config (Re-Kernel binder hooks need binder built-in)"; exit 1; }
-          grep -q '^CONFIG_GENERIC_NETLINK=y$' out/.config || { echo "ERROR: CONFIG_GENERIC_NETLINK not =y in resolved .config"; exit 1; }
           grep -q '^CONFIG_CGROUPS=y$' out/.config || { echo "ERROR: CONFIG_CGROUPS not =y in resolved .config (freeze-state helpers need it)"; exit 1; }
           grep -q '^CONFIG_TRACEPOINTS=y$' out/.config || { echo "ERROR: CONFIG_TRACEPOINTS not =y in resolved .config (binder cleanup tracepoints need it)"; exit 1; }
           ! grep -q '^CONFIG_REKERNEL_NETWORK=y$' out/.config || { echo "ERROR: REKERNEL_NETWORK resolved on (must stay off)"; exit 1; }
           ! grep -q '^CONFIG_REKERNEL_LEGACY_NETLINK=y$' out/.config || { echo "ERROR: REKERNEL_LEGACY_NETLINK resolved on (must stay off)"; exit 1; }
-          echo "Stage 9 Re-Kernel resolved-.config gates OK (REKERNEL=y built-in, binder/genl/cgroups/tracepoints on, NETWORK/LEGACY off)"
+          echo "Stage 9 Re-Kernel resolved-.config gates OK (REKERNEL=y built-in, binder/cgroups/tracepoints on, NETWORK/LEGACY off; genetlink is obj-y, gated by object in step 8)"
           # SukiSU preinit is conditional on the UAPI headers existing
           # (Kbuild gates preinit.o/blob.o on the unistd.h wildcard);
           # there is no KSU_REQUIRE_PREINIT in SukiSU, so step 8 greps
@@ -741,6 +748,7 @@ jobs:
             test -f "kernel/out/drivers/rekernel/$o.o" || { echo "ERROR: $o.o missing from build output"; exit 1; }
           done
           test -f kernel/out/drivers/rekernel/rekernel.o || { echo "ERROR: composite rekernel.o missing from build output"; exit 1; }
+          test -f kernel/out/net/netlink/genetlink.o || { echo "ERROR: genetlink.o missing from build output (genl transport did not build)"; exit 1; }
           grep -aq 'Thank you for choosing Re:Kernel' kernel/out/drivers/rekernel/rekernel_main.o || { echo "ERROR: rekernel_main.o carries no Re-Kernel banner"; exit 1; }
           grep -aq 'free_buffer_full' kernel/out/drivers/rekernel/rekernel_binder.o || { echo "ERROR: rekernel_binder.o carries no binder event strings"; exit 1; }
           grep -aq 'type=Signal' kernel/out/drivers/rekernel/rekernel_signal.o || { echo "ERROR: rekernel_signal.o carries no signal event strings"; exit 1; }
