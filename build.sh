@@ -24,7 +24,7 @@ CURRENT_DIR=$(pwd)
 # Device Configs
 DEVICE="camellia"
 DEFCONFIG="${DEVICE}_defconfig"
-ZIPNAME="VoiceA-v4-${DATE}.zip"
+ZIPNAME="VoiceA-v4-no7fix-${DATE}.zip"
 
 # Ensure the toolchain is available
 if [ ! -d "$TC_DIR" ]; then

@@ -1,4 +1,4 @@
-CONFIG_LOCALVERSION="-VoiceA-v4"
+CONFIG_LOCALVERSION="-VoiceA-v4-no7fix"
 # CONFIG_LOCALVERSION_AUTO is not set
 # CONFIG_FHANDLE is not set
 CONFIG_LOG_BUF_SHIFT=21
@@ -57,7 +57,7 @@ CONFIG_BUILD_ARM64_APPENDED_DTB_IMAGE_NAMES="mediatek/mt6833"
 # CONFIG_CORE_DUMP_DEFAULT_ELF_HEADERS is not set
 CONFIG_COMPAT=y
 CONFIG_PM_DEBUG=y
-CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
+# CONFIG_WQ_POWER_EFFICIENT_DEFAULT is not set
 CONFIG_CPU_FREQ=y
 CONFIG_CPU_FREQ_STAT=y
 CONFIG_CPU_FREQ_DEFAULT_GOV_REFLEX=y
@@ -629,28 +629,17 @@ CONFIG_NFT_FIB_IPV6=y
 CONFIG_NFT_BRIDGE_META=y
 CONFIG_NFT_BRIDGE_REJECT=y
 
-# Stage 7 KSM + power-efficient workqueues (6.6 S10 KSM + S3 WQ):
-# KSM is compiled in but ships runtime-off: mm/ksm.c initialises
-# ksm_run = KSM_RUN_STOP (0), so nothing merges until root writes
-# 1 to /sys/kernel/mm/ksm/run — A/B testable on the phone without
-# reflashing. No runtime default is enabled here. WQ power-
-# efficient default was already =y in this defconfig (line 60,
-# CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y, kernel/power/Kconfig,
-# depends PM); Stage 7 keeps it and routes jump_label's deferred
-# update work onto system_power_efficient_wq (see jump_label.c),
-# mirroring 6.6 Stage 3. KSM (mm/Kconfig:305) depends only on MMU
-# in this tree; mm/Makefile builds ksm.o from CONFIG_KSM.
-CONFIG_KSM=y
-# JUMP_LABEL must be on for the jump_label WQ switch below to be
-# live: kernel/Makefile builds jump_label.o only under
-# CONFIG_JUMP_LABEL (arch/Kconfig, depends HAVE_ARCH_JUMP_LABEL,
-# which arm64 selects), and this defconfig had it off — the first
-# Stage 7 CI run (48482479680) built clean but produced no
-# jump_label.o, proving the 1-liner would have been dead code.
-# Enabling it mirrors the 6.6 base (jump labels live there) and
-# is gated post-build on jump_label.o referencing
-# system_power_efficient_wq (asm-goto probe in top Makefile).
-CONFIG_JUMP_LABEL=y
+# Stage 17-no7fix variant (2026-12-10): Stage 7 REMOVED at
+# Hizvoice request for the Stage 17 boot-failure bisection.
+# Stage 7 had added CONFIG_KSM=y + CONFIG_JUMP_LABEL=y here and
+# routed jump_label deferred work onto system_power_efficient_wq
+# (kernel/jump_label.c 1-liner, reverted with this variant).
+# All three are off here; CONFIG_WQ_POWER_EFFICIENT_DEFAULT is
+# also off (it pre-existed Stage 7 in this defconfig) so the
+# variant carries zero power-efficient-WQ behaviour. Every other
+# stage (6, 8-17) is unchanged, including dtb.img shipping.
+# CONFIG_KSM is not set
+# CONFIG_JUMP_LABEL is not set
 
 # Stage 9 Re-Kernel (6.6 S8; Sakion-Team/Re-Kernel v11.7
 # @ac08296, the exact source 6.6 Stage 8 used): built-in (=y)

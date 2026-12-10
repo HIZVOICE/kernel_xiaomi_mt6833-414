@@ -2533,6 +2533,9 @@ int regulator_is_enabled(struct regulator *regulator)
 {
 	int ret;
 
+	if (IS_ERR_OR_NULL(regulator))
+		return 0;
+
 	if (regulator->always_on)
 		return 1;
 
@@ -3247,6 +3250,9 @@ static int _regulator_get_voltage(struct regulator_dev *rdev)
 int regulator_get_voltage(struct regulator *regulator)
 {
 	int ret;
+
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
 
 	regulator_lock_supply(regulator->rdev);
 

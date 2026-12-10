@@ -1313,6 +1313,9 @@ unsigned int mt_gpufreq_not_ready(void)
 	if (mt_gpufreq_bringup())
 		return false;
 
+	if (!g_pmic)
+		return true;
+
 	if (IS_ERR(g_pmic->reg_vgpu) || IS_ERR(g_pmic->reg_vsram_gpu)) {
 		gpufreq_pr_info("@%s: VGPU(%lu)/VSRAM_GPU(%ld) was not initialized\n",
 				__func__,
@@ -1476,6 +1479,13 @@ unsigned int mt_gpufreq_get_power_by_idx(int idx)
 unsigned int mt_gpufreq_get_leakage_mw(void)
 {
 	int temp = 0;
+
+	/* PBM may call this before gpufreq probe completes; the
+	 * regulator handles can still be ERR_PTRs from a deferred
+	 * probe. Report the fallback leakage until ready.
+	 */
+	if (mt_gpufreq_not_ready())
+		return 130;
 #if MT_GPUFREQ_STATIC_PWR_READY2USE
 	unsigned int cur_vcore = __mt_gpufreq_get_cur_vgpu() / 100;
 	int leak_power;
@@ -2919,7 +2929,8 @@ static unsigned int __mt_gpufreq_get_cur_vsram_gpu(void)
 {
 	unsigned int volt = 0;
 
-	if (regulator_is_enabled(g_pmic->reg_vsram_gpu)) {
+	if (!IS_ERR_OR_NULL(g_pmic->reg_vsram_gpu) &&
+	    regulator_is_enabled(g_pmic->reg_vsram_gpu)) {
 		/* regulator_get_voltage prints volt with uV */
 		volt = regulator_get_voltage(g_pmic->reg_vsram_gpu) / 10;
 	}
@@ -2934,7 +2945,8 @@ static unsigned int __mt_gpufreq_get_cur_vgpu(void)
 {
 	unsigned int volt = 0;
 
-	if (regulator_is_enabled(g_pmic->reg_vgpu)) {
+	if (!IS_ERR_OR_NULL(g_pmic->reg_vgpu) &&
+	    regulator_is_enabled(g_pmic->reg_vgpu)) {
 		/* regulator_get_voltage prints volt with uV */
 		volt = regulator_get_voltage(g_pmic->reg_vgpu) / 10;
 	}

@@ -275,7 +275,7 @@ static void mm_apply_vcore(s32 vopp)
 {
 	pm_qos_update_request(&vcore_request, vopp);
 
-	if (vcore_reg_id) {
+	if (!IS_ERR_OR_NULL(vcore_reg_id)) {
 #ifdef CHECK_VOLTAGE
 		u32 v_real, v_target;
 
@@ -1829,6 +1829,16 @@ static int mmdvfs_probe(struct platform_device *pdev)
 	u64 freq_steps[MAX_FREQ_STEP] = {0};
 	const char *mux_name;
 
+	/* regulator_get never returns NULL: on failure it returns an
+	 * ERR_PTR (e.g. -EPROBE_DEFER while the mt6359 regulators are
+	 * not registered yet). Propagate it so probe defers instead
+	 * of storing an error pointer that mm_apply_vcore would later
+	 * dereference through regulator_get_voltage.
+	 */
+	vcore_reg_id = regulator_get(&pdev->dev, "vcore");
+	if (IS_ERR(vcore_reg_id))
+		return PTR_ERR(vcore_reg_id);
+
 #ifdef MMDVFS_MMP
 	mmprofile_enable(1);
 	if (mmdvfs_mmp_events.mmdvfs == 0) {
@@ -1989,9 +1999,6 @@ static int mmdvfs_probe(struct platform_device *pdev)
 	init_waitqueue_head(&hrt_wait);
 #endif
 
-	vcore_reg_id = regulator_get(&pdev->dev, "vcore");
-	if (!vcore_reg_id)
-		pr_err("regulator_get vcore_reg_id failed\n");
 	return 0;
 
 }
