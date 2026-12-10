@@ -943,8 +943,14 @@ jobs:
           assert susfs > 0, "no SUSFS strings in the image (SUSFS did not build in)"
           suki = raw.count(b"SukiSU")
           print("SukiSU string hits:", suki)
-          assert suki == 0, "SukiSU strings in the image (wrong driver built in; v1 must be FinaSU-only)"
+          # FinaSU's own sources carry 2 incidental "SukiSU" string
+          # references (run 48510327788: hits=2 with KernelSU version
+          # 33174 proven) — gate the SukiSU-driver markers instead:
+          # its version banner, its manager package, its KSU number.
+          assert b"SukiSU-Ultra" not in raw, "SukiSU-Ultra banner in image (wrong driver built in)"
           assert b"com.sukisu.nova" not in raw, "SukiSU manager package in image (wrong driver)"
+          assert b"41150" not in raw, "SukiSU KSU version 41150 in image (wrong driver)"
+          assert suki <= 4, "too many SukiSU strings in image (SukiSU driver built in?)"
           assert b"me.yuki.fina" in raw, "FinaSU manager package me.yuki.fina not in image"
           assert raw.count(b"NoMount") == 0, "NoMount strings in the image (v1 excludes NoMount; v2 adds it)"
           print("FinaSU image strings OK (me.yuki.fina present, SukiSU + NoMount absent)")
