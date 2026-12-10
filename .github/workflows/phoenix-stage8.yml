@@ -611,15 +611,32 @@ jobs:
           DTC=kernel/out/scripts/dtc/dtc
           test -x "$DTC" || { echo "ERROR: built dtc missing at $DTC"; exit 1; }
           "$DTC" -I dtb -O dts -o dtb-decompiled.dts "$DTB"
-          grep -q 'ramoops@60000000' dtb-decompiled.dts || { echo "ERROR: decompiled dtb has no ramoops@60000000 node"; exit 1; }
-          grep -q 'compatible = "ramoops"' dtb-decompiled.dts || { echo "ERROR: decompiled dtb ramoops compatible missing"; exit 1; }
-          grep -q 'reg = <0x00 0x60000000 0x00 0x100000>' dtb-decompiled.dts || { echo "ERROR: decompiled dtb ramoops reg mismatch"; exit 1; }
-          grep -q 'record-size = <0x20000>' dtb-decompiled.dts || { echo "ERROR: decompiled dtb record-size mismatch"; exit 1; }
-          grep -q 'console-size = <0x20000>' dtb-decompiled.dts || { echo "ERROR: decompiled dtb console-size mismatch"; exit 1; }
-          grep -q 'pmsg-size = <0x20000>' dtb-decompiled.dts || { echo "ERROR: decompiled dtb pmsg-size mismatch"; exit 1; }
-          grep -q 'ecc-size = <0x10>' dtb-decompiled.dts || { echo "ERROR: decompiled dtb ecc-size mismatch"; exit 1; }
-          grep -q '__symbols__' dtb-decompiled.dts || { echo "ERROR: decompiled dtb has no __symbols__ (dtbo merge would fail)"; exit 1; }
-          grep -A3 'ramoops@60000000' dtb-decompiled.dts
+          # Numeric parse of the ramoops node (dtc cell formatting
+          # varies by version: this tree's dtc prints <0x0 ...>, not
+          # <0x00 ...> — run 48488019892 proved the exact-string form
+          # brittle while the dtb content was correct).
+          python3 - <<'PYEOF'
+          import re
+          s = open("dtb-decompiled.dts").read()
+          m = re.search(r"ramoops@60000000 \{(.*?)\n\t*\};", s, re.S)
+          assert m, "decompiled dtb has no ramoops@60000000 node"
+          node = m.group(1)
+          print("ramoops node from built dtb:", node.strip())
+          assert 'compatible = "ramoops"' in node, "ramoops compatible missing in decompiled dtb"
+          assert "no-map;" in node, "ramoops no-map missing in decompiled dtb"
+          def cells(prop):
+              mm = re.search(re.escape(prop) + r" = <([^>]+)>;", node)
+              assert mm, f"{prop} missing in ramoops node"
+              return [int(x, 0) for x in mm.group(1).split()]
+          assert cells("reg") == [0, 0x60000000, 0, 0x100000], f"ramoops reg mismatch: {cells('reg')}"
+          assert cells("record-size") == [0x20000], "record-size mismatch"
+          assert cells("console-size") == [0x20000], "console-size mismatch"
+          assert cells("pmsg-size") == [0x20000], "pmsg-size mismatch"
+          assert cells("ftrace-size") == [0], "ftrace-size mismatch"
+          assert cells("ecc-size") == [16], "ecc-size mismatch"
+          assert "__symbols__" in s, "decompiled dtb has no __symbols__ (dtbo merge would fail)"
+          print("Stage 8 decompiled-dtb numeric gates OK (reg 0x60000000+0x100000, record/console/pmsg 0x20000, ftrace 0, ecc 16, __symbols__)")
+          PYEOF
           echo "Stage 8 ramoops dtb gates OK (ram.o built, dtb decompiles with ramoops@60000000 1MB + __symbols__)"
           python3 - <<'PYEOF'
           import re, zlib
@@ -678,9 +695,16 @@ jobs:
           # Delivery proof on the packaged artifact itself: decompile
           # the exact dtb.img that will be zipped.
           kernel/out/scripts/dtc/dtc -I dtb -O dts -o dtb.img-decompiled.dts AnyKernel3/dtb.img
-          grep -q 'ramoops@60000000' dtb.img-decompiled.dts || { echo "ERROR: packaged dtb.img has no ramoops node (delivery proof failed)"; exit 1; }
-          grep -q 'reg = <0x00 0x60000000 0x00 0x100000>' dtb.img-decompiled.dts || { echo "ERROR: packaged dtb.img ramoops reg mismatch"; exit 1; }
-          grep -q '__symbols__' dtb.img-decompiled.dts || { echo "ERROR: packaged dtb.img has no __symbols__"; exit 1; }
+          python3 - <<'PYEOF'
+          import re
+          s = open("dtb.img-decompiled.dts").read()
+          m = re.search(r"ramoops@60000000 \{(.*?)\n\t*\};", s, re.S)
+          assert m, "packaged dtb.img has no ramoops node (delivery proof failed)"
+          mm = re.search(r"reg = <([^>]+)>;", m.group(1))
+          assert mm and [int(x, 0) for x in mm.group(1).split()] == [0, 0x60000000, 0, 0x100000], "packaged dtb.img ramoops reg mismatch"
+          assert "__symbols__" in s, "packaged dtb.img has no __symbols__"
+          print("Stage 8 packaged dtb.img numeric gates OK (ramoops reg 0x60000000+0x100000, __symbols__)")
+          PYEOF
           cmp kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb AnyKernel3/dtb.img || { echo "ERROR: packaged dtb.img differs from built mt6833.dtb"; exit 1; }
           sha256sum AnyKernel3/dtb.img | tee dtb.img.sha256
           ls -lh AnyKernel3/dtb.img
