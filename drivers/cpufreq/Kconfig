@@ -120,6 +120,26 @@ config CPU_FREQ_DEFAULT_GOV_SCHEDUTIL
 	  have a look at the help section of that governor. The fallback
 	  governor will be 'performance'.
 
+config CPU_FREQ_DEFAULT_GOV_REFLEX
+	bool "reflex"
+	depends on SMP
+	select CPU_FREQ_GOV_REFLEX
+	select CPU_FREQ_GOV_PERFORMANCE
+	help
+	  Use the 'reflex' CPUFreq governor by default (Phoenix Stage
+	  10: schedutil plus a measured fast path for rising load).
+	  The fallback governor will be 'performance'.
+
+config CPU_FREQ_DEFAULT_GOV_VORPAL
+	bool "vorpal"
+	depends on SMP
+	select CPU_FREQ_GOV_VORPAL
+	select CPU_FREQ_GOV_PERFORMANCE
+	help
+	  Use the 'vorpal' CPUFreq governor by default (Phoenix Stage
+	  10: schedutil-derived, cluster-aware frequency shaping).
+	  The fallback governor will be 'performance'.
+
 endchoice
 
 config CPU_FREQ_GOV_PERFORMANCE
@@ -229,6 +249,46 @@ config CPU_FREQ_GOV_SCHEDUTIL
 	  case, it is proportional to the current frequency of the CPU.  The
 	  frequency tipping point is at utilization/capacity equal to 80% in
 	  both cases.
+
+	  If in doubt, say N.
+
+config CPU_FREQ_GOV_REFLEX
+	tristate "'reflex' cpufreq policy governor"
+	depends on CPU_FREQ && SMP
+	select CPU_FREQ_GOV_ATTR_SET
+	select IRQ_WORK
+	help
+	  This governor is schedutil plus a measured fast path for rising
+	  load. It measures, from each CPU's idle time and frequency scale,
+	  the demand that CPU actually ran; an interval without any idle
+	  means the CPU is falling behind, and the governor then runs it at
+	  the speed that best trades latency against energy instead of
+	  waiting for PELT to ramp up. Otherwise it tracks demand like
+	  schedutil, never below a cube-law efficient floor.
+
+	  The latency_weight tunable sets the trade-off; 1000 runs work
+	  that is behind at the maximum frequency.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called cpufreq_reflex.
+
+	  If in doubt, say M.
+
+config CPU_FREQ_GOV_VORPAL
+	tristate "'vorpal' cpufreq policy governor"
+	depends on CPU_FREQ && SMP && CPU_FREQ_GOV_SCHEDUTIL
+	select CPU_FREQ_GOV_ATTR_SET
+	select IRQ_WORK
+	help
+	  Vorpal is a schedutil-derived governor with a tri-cluster aware
+	  frequency shape. It drives frequency from a policy-wide EMA of
+	  boosted schedutil throughput, applies per-cluster floors and caps
+	  as percentages of the effective thermal ceiling, and recognizes
+	  two profiles: gaming (high band with a warmup ramp) and daily
+	  (ceiling-relative caps with sustained-load cap lift).
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called cpufreq_vorpal.
 
 	  If in doubt, say N.
 

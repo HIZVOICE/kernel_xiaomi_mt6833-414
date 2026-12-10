@@ -60,7 +60,8 @@ CONFIG_PM_DEBUG=y
 CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y
 CONFIG_CPU_FREQ=y
 CONFIG_CPU_FREQ_STAT=y
-CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y
+CONFIG_CPU_FREQ_DEFAULT_GOV_REFLEX=y
+CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
 CONFIG_CPU_FREQ_GOV_POWERSAVE=y
 CONFIG_CPU_FREQ_GOV_USERSPACE=y
 CONFIG_CPU_FREQ_GOV_ONDEMAND=y
@@ -660,3 +661,29 @@ CONFIG_JUMP_LABEL=y
 # vendor hooks on this tree); see drivers/rekernel/Kconfig
 # and include/linux/rekernel_hooks.h.
 CONFIG_REKERNEL=y
+
+# Stage 10 Governors (6.6 S4+S9; donor manipvlator/
+# los_kernel_xiaomi_sm6150 @ 1137338f95, the exact donor HEAD the
+# 6.6 Stage 4 build used): Reflex v0.4.0 + Vorpal v2.2 governors
+# (kernel/sched/cpufreq_reflex.c, cpufreq_vorpal.c, separate
+# built-in objects like schedutil) + KProfiles 6.0.0
+# (drivers/misc/kprofiles/). Reflex is the default governor via
+# the Kconfig choice above (CONFIG_CPU_FREQ_DEFAULT_GOV_REFLEX,
+# set with the other CPU_FREQ lines): phoenix AK3 is image-only
+# and keeps the ROM cmdline, so the 6.6 cmdline route
+# (cpufreq.default_governor=reflex) cannot work here.
+# schedutil stays compiled in (CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
+# above, explicit now that the default choice no longer selects
+# it) with its Stage 5 tuning (500us big-cluster up-rate) intact:
+# KProfiles Battery mode and manual selection still use it.
+# KProfiles starts Disabled (KP_DEFAULT_MODE=0: the governor is
+# left alone until userspace writes /sys/kernel/kprofiles/
+# kp_mode; 1=Battery->schedutil, 2=Balanced->vorpal,
+# 3=Performance->reflex, via cpufreq_switch_governor()).
+# AUTO_KPROFILES_NONE: no MSM/mi DRM notifier on MTK, so no
+# screen-state auto switching (same choice as 6.6 Stage 4).
+CONFIG_CPU_FREQ_GOV_REFLEX=y
+CONFIG_CPU_FREQ_GOV_VORPAL=y
+CONFIG_KPROFILES=y
+CONFIG_KP_DEFAULT_MODE=0
+CONFIG_AUTO_KPROFILES_NONE=y

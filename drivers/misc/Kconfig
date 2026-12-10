@@ -552,4 +552,5 @@ source "drivers/misc/cxl/Kconfig"
 source "drivers/misc/mediatek/Kconfig"
 # BSP.System - 2020.10.28 - add hw_info
 source "drivers/misc/hqsysfs/Kconfig"
+source "drivers/misc/kprofiles/Kconfig"
 endmenu
