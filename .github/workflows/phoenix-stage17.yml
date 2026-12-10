@@ -1897,7 +1897,7 @@ jobs:
           # shipping unbranded.
           grep -q '^kernel.string=' AnyKernel3/anykernel.sh || { echo "ERROR: kernel.string line missing from AK3 anykernel.sh (scaffold changed)"; exit 1; }
           sed -i 's|^kernel.string=.*|kernel.string=Voice-A v4-no7fix for camellia (Phoenix Stage 17 minus Stage 7 + regulator fix, DEBUG - OC EXPERIMENT inherited, not phone-tested)|' AnyKernel3/anykernel.sh
-          grep -q '^kernel.string=Voice-A v4 for camellia' AnyKernel3/anykernel.sh || { echo "ERROR: kernel.string branding did not take in anykernel.sh"; exit 1; }
+          grep -q '^kernel.string=Voice-A v4-no7fix for camellia' AnyKernel3/anykernel.sh || { echo "ERROR: kernel.string branding did not take in anykernel.sh"; exit 1; }
           echo "Stage 17 AK3 branding OK (kernel.string=Voice-A v4 in packaged anykernel.sh)"
           cp kernel/out/arch/arm64/boot/Image.gz AnyKernel3/
           cp kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb AnyKernel3/dtb.img
