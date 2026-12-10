@@ -688,28 +688,3 @@ CONFIG_CPU_FREQ_GOV_VORPAL=y
 CONFIG_KPROFILES=y
 CONFIG_KP_DEFAULT_MODE=0
 CONFIG_AUTO_KPROFILES_NONE=y
-
-# Stage 11 NoMount (6.6 S7+; ZQZCC/NoMount my @
-# 255d004eed8fe32fcd74d99be45a05ea663cf238, module v2.3.1 — the
-# exact source the 6.6 Stage 7+NoMount build integrated):
-# VFS path-redirection driver built-in (fs/nomount/). NoMount
-# injects module files into real directory views by hijacking
-# the anchor directories' inode/file/dentry ops and the
-# superblock ops at runtime (rules arrive over the keyring
-# add_key interface, key type "nomount"); it creates no mounts,
-# so injected files never appear in /proc/mounts. It patches
-# no namei/namespace code: SUSFS v2.3.0 (sus_path lookup
-# hiding, sus_mount mnt_id spoofing) and SukiSU's per-app
-# umount keep working on real mounts exactly as before, and
-# NoMount's per-UID exclusion is an independent layer.
-# CONFIG_KEYS=y is explicit (the NOMOUNT Kconfig also selects
-# it): the metamodule userspace half probes/controls the
-# driver through add_key. Userspace half REQUIRED: flash the
-# NoMount v2.3.1 metamodule zip (maxsteeel/nomount releases,
-# NoMount-v2.3.1-release-785.zip) in the SukiSU manager and
-# select NoMount as the mount engine — the kernel driver alone
-# injects nothing until the metamodule adds rules.
-# CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y above stays explicit
-# (Stage 10: Vorpal depends on it, Reflex is the default).
-CONFIG_NOMOUNT=y
-CONFIG_KEYS=y

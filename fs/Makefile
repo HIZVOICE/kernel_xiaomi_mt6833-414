@@ -138,6 +138,3 @@ obj-$(CONFIG_CEPH_FS)		+= ceph/
 obj-$(CONFIG_PSTORE)		+= pstore/
 obj-$(CONFIG_EFIVAR_FS)		+= efivarfs/
 obj-$(CONFIG_EROFS_FS)		+= erofs/
-
-# Phoenix Stage 11: NoMount VFS path-redirection driver (built-in).
-obj-$(CONFIG_NOMOUNT)		+= nomount/

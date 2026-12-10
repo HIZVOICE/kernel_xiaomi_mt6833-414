@@ -1,107 +1,103 @@
-# Phoenix Stage 11 — NoMount VFS redirection, DEBUG build (camellia)
+# Phoenix Stage 10 — Governors (Reflex + Vorpal + KProfiles), DEBUG build (camellia)
 #
-# Stage 11 of the phoenix Stages 3-17 pipeline (port of 6.6 Voice
-# Stage 7+NoMount): the NoMount kernel driver is integrated
-# built-in (fs/nomount/, CONFIG_NOMOUNT=y + CONFIG_KEYS=y).
-# NoMount injects module files into real directory views by
-# hijacking the anchor directories' inode/file/dentry ops and
-# the superblock ops at runtime — rules arrive over the keyring
-# add_key interface (key type "nomount", CAP_SYS_ADMIN-gated
-# preparse) from the NoMount metamodule userspace half. It
-# creates no mounts and no vfsmounts (virtual inodes via
-# iget5_locked on the anchor superblock, backing files opened
-# through the real path), so injected files never appear in
-# /proc/mounts. Stacks on Stage 10 Governors (afe4ca3, release
-# phoenix-debug-20261210-afe4ca3-s10gov) with Stage 3 SukiSU,
-# Stage 5 packs, Stage 6 NET, Stage 7 KSM/WQ, Stage 8 ramoops
-# and Stage 9 Re-Kernel preserved.
+# Stage 10 of the phoenix Stages 3-17 pipeline (port of 6.6 Voice
+# Stage 4 governors + Stage 9 Reflex-default): Reflex (schedutil
+# plus a measured fast path for rising load) becomes the default
+# governor, Vorpal (schedutil-derived, cluster-aware shaping with
+# gaming/daily profiles) is available alongside, and KProfiles
+# 6.0.0 switches governors by profile (Battery->schedutil,
+# Balanced->vorpal, Performance->reflex; Disabled leaves the
+# governor alone). schedutil stays compiled in with its Stage 5
+# tuning (500us big-cluster up-rate) intact. Stacks on Stage 9
+# Re-Kernel (40f7e58, release
+# phoenix-debug-20261210-40f7e58-s9rekernel) with Stage 3 SukiSU,
+# Stage 5 packs, Stage 6 NET, Stage 7 KSM/WQ and Stage 8 ramoops
+# preserved.
 #
-# Source (pinned, the exact source the 6.6 Stage 7+NoMount
-# build integrated — its BUILD-REPORT pins it):
-# ZQZCC/NoMount branch my @
-# 255d004eed8fe32fcd74d99be45a05ea663cf238 ("kernel: streamline
-# rule lookup and pagination"), module v2.3.1, kernel/src/*
-# (Kconfig, Makefile, nomount.c 2367 lines, nomount.h).
-# Integration follows upstream kernel/README Method 3 (manual),
-# exactly as 6.6 did: copy kernel/src/* to fs/nomount/, add
-# source "fs/nomount/Kconfig" before the final endmenu in
-# fs/Kconfig, add obj-$(CONFIG_NOMOUNT) += nomount/ to
-# fs/Makefile. Upstream my has since moved to v2.4.0+; Stage 11
-# keeps v2.3.1 so the kernel driver matches the v2.3.1
-# metamodule (NoMount-v2.3.1-release-785.zip from
-# maxsteeel/nomount releases — ZQZCC/NoMount carries no
-# releases; same author, same version as the kernel source).
-#
-# SUSFS / SukiSU interplay (verified against the tree):
-# NoMount patches no namei/namespace/proc code at compile time
-# (CI gates assert fs/namei.c and fs/namespace.c carry no
-# nomount code and that the SUSFS hooks are still present).
-# SUSFS v2.3.0 mount hiding works on real mounts only: fake
-# mnt_id allocation in fs/namespace.c, show_mountinfo filtering
-# in fs/proc_namespace.c, sus_mount spoofed mnt_ids. NoMount
-# injections are not mounts, so those filters never see them —
-# there is nothing to double-hide. SukiSU's per-app umount
-# (do_umount in the setresuid path) likewise operates on mount
-# namespaces and is a no-op for NoMount paths. SUSFS sus_path
-# hiding (fs/namei.c lookup hooks + fs/readdir.c filldir
-# filters, keyed on the real inode) and NoMount's per-UID rule
-# exclusion are independent layers: a file injected by NoMount
-# is a virtual inode, so sus_path rules do not match it — do
-# not rely on sus_path to hide a NoMount-injected file, use
-# NoMount's own UID exclusion for that. Userspace: select
-# NoMount as the mount engine in the manager (the metamodule
-# replaces magic mount for modules it handles; running both
-# engines on the same module would double-inject).
+# Sources (pinned, the exact donor the 6.6 Stage 4 build used):
+# manipvlator/los_kernel_xiaomi_sm6150 (now
+# MasMasBertelur/los_kernel_xiaomi_sm6150) @
+# 1137338f95836194463a204faf259edd767052a3 ("kprofiles: switch CPU
+# governor on mode change") — reflex v0.4.0 (c4a071a210 +
+# latency_weight 550 94caf28d4c), vorpal v2.3 backport
+# (b0c13ab20d + thermal-zone fix 7076e6394e; file reports v2.2),
+# KProfiles 6.0.0 (Kconfig/Makefile/version.h byte-identical to
+# upstream kp-6.0.0 be3af864; main.c carries the donor's governor
+# switching). 6.6 made Reflex default via boot cmdline
+# (cpufreq.default_governor=reflex); phoenix AK3 is image-only and
+# keeps the ROM cmdline, so Stage 10 uses the Kconfig choice
+# (CONFIG_CPU_FREQ_DEFAULT_GOV_REFLEX=y -> reflex's
+# cpufreq_default_governor()).
 #
 # Phoenix 4.14 adaptations (marked in-source):
-#   - fs/nomount/Makefile: upstream per-file O3 flag dropped
-#     (house rule: no O3 on camellia — 6.6 Stage 2 O3 hung on
-#     the logo; nomount.o builds at the kernel default O2).
-#     Everything else upstream: -std=gnu11, the xattr __get
-#     probe (live here — phoenix xattr.h has the __get member,
-#     so NM_HAS_XATTR__GET is defined), the commit-count probe
-#     (inert in-tree, NOMOUNT_VERSION stays base "23").
-#   - No source adaptation needed: the driver's version guards
-#     cover 4.14 (getattr 4.11+ path, iterate+iterate_shared,
-#     DCACHE_OP_WEAK_REVALIDATE/DCACHE_OP_REAL, lookup_one_
-#     len_unlocked, xattr __get, key preparse, evict/drop
-#     inode, d_splice_alias/iget5_locked all verified present
-#     on this tree by direct header reads; CI gates re-check).
-#   - Defconfig: CONFIG_NOMOUNT=y + CONFIG_KEYS=y explicit
-#     (Kconfig also defaults y and selects KEYS; explicit so
-#     the resolved-.config gate is unambiguous).
-#     CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y stays explicit (Stage 10:
-#     Vorpal depends on it; Reflex stays the default governor).
+#   - boosted_cpu_util() is 1-arg on this tree (fair.c, schedtune
+#     margin, no WALT load struct): both governors drop the
+#     donor's NULL WALT argument and declare it locally, exactly
+#     as cpufreq_schedutil.c does. The util signal is therefore
+#     the same one phoenix schedutil consumes.
+#   - cpufreq_pelt_decay() (donor fair.c helper, verbatim) added
+#     after decay_load() + sched.h decl; Reflex's measured-demand
+#     envelope decays with it. sched_setattr_nocheck() already
+#     exists on this tree (core.c), so no backport is needed.
+#   - Vorpal thermal-zone default "cpuss-1-usr" (sweet/SM7150)
+#     -> "mtktscpu" (registered by mtk_ts_cpu.c on MT6833; the
+#     same adaptation the camellia 4.14.186 sm6150 port
+#     build-proved). Without it Vorpal's emergency thermal net
+#     would stay disabled on MTK.
+#   - cpufreq_switch_governor() (donor cpufreq.c helper,
+#     verbatim) added after cpufreq_update_policy() + cpufreq.h
+#     decl/stub; KProfiles drives it from its mode-change
+#     notifier. MTK cpufreq_v2 is a target driver (no
+#     setpolicy, no fast-switch), so both governors take the
+#     slow kthread path, exactly as schedutil does today.
+#   - KProfiles: CONFIG_AUTO_KPROFILES_NONE=y (no MSM/mi DRM
+#     notifier on MTK, same as 6.6), KP_DEFAULT_MODE=0
+#     (Disabled at boot: Reflex default stays until userspace
+#     writes kp_mode).
 #
 # DTB delivery (Stage 8 mechanism, kept): the zip carries the
 # built mt6833.dtb as dtb.img; the pinned Addster09 scaffold
 # prefers it over the boot image's dtb and copies it into the
 # split image before repack; LK still merges the stock dtbo.
-# Stage 11 does not change the dts, so dtb.img matches Stage
-# 10's in content — the Stage 10 zip is therefore a clean
-# fallback (kernel + dtb revert together).
+# Stage 10 does not change the dts, so dtb.img matches Stage 9's
+# in content — the Stage 9 zip is therefore a clean fallback
+# (kernel + dtb revert together).
 #
-# What the Stage 11 commit changes on flyme (vs Stage 10
-# afe4ca3):
-#   - fs/nomount/ (new): nomount.c, nomount.h, Kconfig,
-#     Makefile — ZQZCC/NoMount @ 255d004 verbatim + provenance
-#     headers + the Makefile O3-flag drop.
-#   - fs/Kconfig: source "fs/nomount/Kconfig" before the
-#     final endmenu (upstream setup.sh / 6.6 placement).
-#   - fs/Makefile: obj-$(CONFIG_NOMOUNT) += nomount/.
-#   - camellia_defconfig: CONFIG_NOMOUNT=y, CONFIG_KEYS=y
-#     (Stage 11 block; schedutil/reflex lines untouched).
-#   - this workflow (phoenix-stage11.yml), based on
-#     phoenix-stage10.yml (all Stage 1/3/5/6/7/8/9/10 gates
-#     carried forward, dtb.img delivery gates included);
-#     phoenix-stage10.yml stays in tree for bisection.
+# What the Stage 10 commit changes on flyme (vs Stage 9 40f7e58):
+#   - kernel/sched/cpufreq_reflex.c (new, donor 987 lines +
+#     provenance/adaptations) and kernel/sched/cpufreq_vorpal.c
+#     (new, donor 1853 lines + provenance/adaptations); separate
+#     built-in objects (they define the same static rfx_*
+#     symbols, so they cannot share a TU — same arrangement as
+#     the 6.6 port).
+#   - drivers/misc/kprofiles/ (new): main.c, Kconfig, Makefile,
+#     version.h (6.0.0) — donor verbatim + provenance.
+#   - drivers/cpufreq/Kconfig: CPU_FREQ_GOV_REFLEX /
+#     CPU_FREQ_GOV_VORPAL blocks + CPU_FREQ_DEFAULT_GOV_REFLEX /
+#     CPU_FREQ_DEFAULT_GOV_VORPAL choice entries (the donor had
+#     the governors' cpufreq_default_governor() hooks but no
+#     choice entries; Stage 10 wires them).
+#   - kernel/sched/Makefile: obj lines for both governors.
+#   - kernel/sched/fair.c + sched.h: cpufreq_pelt_decay().
+#   - drivers/cpufreq/cpufreq.c + include/linux/cpufreq.h:
+#     cpufreq_switch_governor().
+#   - drivers/misc/Kconfig + Makefile: kprofiles wiring.
+#   - camellia_defconfig: DEFAULT_GOV_REFLEX=y (replacing
+#     SCHEDUTIL as default), GOV_SCHEDUTIL=y explicit (the
+#     default choice no longer selects it), GOV_REFLEX=y,
+#     GOV_VORPAL=y, KPROFILES=y, KP_DEFAULT_MODE=0,
+#     AUTO_KPROFILES_NONE=y.
+#   - this workflow (phoenix-stage10.yml), based on
+#     phoenix-stage9.yml (all Stage 1/3/5/6/7/8/9 gates carried
+#     forward, dtb.img delivery gates included);
+#     phoenix-stage9.yml stays in tree for bisection.
 #   - NO panel/screen driver changes, SUSFS v2.3.0 unchanged,
-#     SukiSU pin unchanged, no O3 anywhere, no namei/namespace
-#     edits (NoMount is runtime ops-hijacking, not VFS hooks).
+#     SukiSU pin unchanged, no -O3, Stage 5 schedutil tuning
+#     (500us) preserved and gated.
 #
 # Standing rule (2026-12-09): every kernel build is hosted as a
 # DEBUG build with its full list of changes. Step 11 publishes a
-# GitHub pre-release (tag phoenix-debug-YYYYMMDD-<shortsha7>-s11nomount)
+# GitHub pre-release (tag phoenix-debug-YYYYMMDD-<shortsha7>-s10gov)
 # with the zip, its SHA-256, the full change list and a "not yet
 # phone-tested" status. On this fork the Actions token cannot
 # create releases (403), so the release is pre-created via the PAT
@@ -109,7 +105,7 @@
 #
 # Trigger: manual only (workflow_dispatch).
 
-name: Phoenix Stage 11 DEBUG build (NoMount + Governors Reflex+Vorpal+KProfiles + Re-Kernel + ramoops + KSM/WQ + NET + SUSFS + SukiSU-Ultra, camellia)
+name: "Phoenix Stage 11 v1 DEBUG build (FinaSU restore, no NoMount - Governors + Re-Kernel + ramoops + KSM/WQ + NET + SUSFS + FinaSU, camellia)"
 
 on:
   workflow_dispatch:
@@ -118,15 +114,15 @@ permissions:
   contents: write
 
 env:
-  SUKISU_SHA: 645ef9860b9b7f900bb5d1b27e224f2c311d39c0
-  SUKISU_COMMITS: "3965"
-  KSU_VERSION: "41150"
-  KSU_EXPECTED_SIZE: "0x35c"
-  KSU_EXPECTED_HASH: "947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef"
-  KSU_PACKAGE_NAME: com.sukisu.nova
+  FINASU_SHA: fbf8e003d902c43213d435632a22e4fb1a219aeb
+  FINASU_COMMITS: "3174"
+  KSU_VERSION: "33174"
+  KSU_EXPECTED_SIZE2: "0x02cc"
+  KSU_EXPECTED_HASH2: "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"
+  KSU_SECOND_SIGNATURE_RELEASE: "1"
   CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250928-release/Clang-22.0.0git-20250928.tar.gz
   AK3_SHA: 880c56adb54d6c46062a2fe4242a81a8f0da4d05
-  ZIP_NAME: AnyKernel3-camellia-PhoenixStage11.zip
+  ZIP_NAME: AnyKernel3-camellia-PhoenixStage11v1-FinaSU.zip
 
 jobs:
   build:
@@ -174,7 +170,7 @@ jobs:
           echo "kernel HEAD: $HEAD_SHA"
           [ "$HEAD_SHA" = "$GITHUB_SHA" ] || { echo "ERROR: kernel HEAD is not the triggering commit $GITHUB_SHA"; exit 1; }
 
-      - name: 4. VERIFY (pre-build) — phoenix recipe + Stage 1+3+5+6+7+8+9+10+11 tree present
+      - name: 4. VERIFY (pre-build) — phoenix recipe + Stage 1+2r4+5+6+7+8+9+10 tree present (Stage 11 v1 FinaSU, no NoMount)
         run: |
           set -eo pipefail
           # Phoenix BPF 5.10 feature level (Stage 0 gates, unchanged).
@@ -202,29 +198,40 @@ jobs:
           grep -q 'susfs_spoof_uname' kernel/kernel/sys.c || { echo "ERROR: SUSFS uname spoof missing from kernel/sys.c"; exit 1; }
           grep -q 'uprobestats' kernel/kernel/sys.c || { echo "ERROR: BPF-daemon exemption missing from kernel/sys.c"; exit 1; }
           echo "Stage 1 OK (SUSFS files present, sys.c BPF-exempt spoof in place)"
-          # Stage 3 wiring (driver clone itself is step 5).
+          # FinaSU restore wiring (Stage 11 v1; driver clone itself
+          # is step 5). Reverses Stage 3's driver swap only: FinaSU
+          # 33174 + SUSFS v2.3.0 with the r4 inline setresuid call.
           grep -q 'obj-$(CONFIG_KSU) += kernelsu/' kernel/drivers/Makefile || { echo "ERROR: kernelsu wiring missing from drivers/Makefile"; exit 1; }
           grep -q 'source "drivers/kernelsu/Kconfig"' kernel/drivers/Kconfig || { echo "ERROR: kernelsu Kconfig source missing from drivers/Kconfig"; exit 1; }
           grep -q 'ksu_handle_sys_reboot' kernel/kernel/reboot.c || { echo "ERROR: SUSFS reboot dispatch missing from kernel/reboot.c"; exit 1; }
           grep -q 'CONFIG_KSU_SUSFS' kernel/kernel/reboot.c || { echo "ERROR: reboot dispatch not gated by CONFIG_KSU_SUSFS"; exit 1; }
-          for sym in EXT4_FS OVERLAY_FS KSU KSU_SUSFS; do
-            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          for sym in EXT4_FS OVERLAY_FS KSU KSU_HOOK_TRACEPOINT KSU_SUSFS; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig (FinaSU wiring)"; exit 1; }
           done
-          # SukiSU has no hook-backend Kconfig choice (kprobes + sys_enter
-          # tracepoint at runtime): both FinaSU-era symbols must be absent.
-          ! grep -q '^CONFIG_KSU_HOOK_TRACEPOINT=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KSU_HOOK_TRACEPOINT present (SukiSU has no such symbol; Stage 3 defconfig must drop it)"; exit 1; }
-          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KSU_MANUAL_HOOK present (SukiSU has no such symbol)"; exit 1; }
-          ! grep -q '^CONFIG_KPM=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KPM is on (must stay off, round-1 rule)"; exit 1; }
-          test -f kernel/sukisu-compat-4.14-phoenix.patch || { echo "ERROR: sukisu-compat-4.14-phoenix.patch missing at repo root"; exit 1; }
-          test -f kernel/susfs-sukisu-main.patch || { echo "ERROR: susfs-sukisu-main.patch missing at repo root"; exit 1; }
-          echo "Stage 3 wiring OK (drivers, reboot dispatch, defconfig, SukiSU patches present)"
-          # setresuid single-path gate (reguard 2026-12-09): SukiSU hooks
-          # setresuid via its syscall dispatcher (post-commit, 2-arg handler).
-          # The Stage 2 r4 inline call in kernel/sys.c is FinaSU-only and must
-          # be gone, or the handler fires twice (pre-commit with old_uid=ruid).
-          ! grep -q 'ksu_handle_setresuid' kernel/kernel/sys.c || { echo "ERROR: r4 inline ksu_handle_setresuid still in kernel/sys.c (Stage 3 must remove it; SukiSU dispatcher is the single setresuid path)"; exit 1; }
-          test ! -f kernel/finasu-compat-4.14.patch || { echo "ERROR: finasu-compat-4.14.patch still at repo root (Stage 3 deletes it)"; exit 1; }
-          echo "setresuid single-path OK (no inline call in sys.c, FinaSU patch deleted)"
+          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KSU_MANUAL_HOOK present (tracepoint backend must stay)"; exit 1; }
+          ! grep -q '^CONFIG_KPM=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KPM is on (must stay off)"; exit 1; }
+          test -f kernel/finasu-compat-4.14.patch || { echo "ERROR: finasu-compat-4.14.patch missing at repo root (restore must bring it back)"; exit 1; }
+          test -f kernel/susfs-setresuid-inline-phoenix.patch || { echo "ERROR: susfs-setresuid-inline-phoenix.patch missing at repo root"; exit 1; }
+          test ! -f kernel/sukisu-compat-4.14-phoenix.patch || { echo "ERROR: sukisu-compat-4.14-phoenix.patch still at repo root (restore deletes it; Stage 18 re-adds)"; exit 1; }
+          test ! -f kernel/susfs-sukisu-main.patch || { echo "ERROR: susfs-sukisu-main.patch still at repo root (restore deletes it)"; exit 1; }
+          echo "FinaSU restore wiring OK (drivers, reboot dispatch, defconfig tracepoint, FinaSU patches present, SukiSU patches gone)"
+          # r4 inline setresuid gate: FinaSU registers its dispatcher
+          # hook only #ifndef CONFIG_KSU_SUSFS, so the inline call in
+          # kernel/sys.c is the single handler entry (phone-proven r4).
+          grep -q 'extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);' kernel/kernel/sys.c || { echo "ERROR: r4 inline setresuid extern missing from kernel/sys.c"; exit 1; }
+          grep -q '(void)ksu_handle_setresuid(ruid, euid, suid);' kernel/kernel/sys.c || { echo "ERROR: r4 inline setresuid call missing from kernel/sys.c"; exit 1; }
+          [ "$(grep -c '(void)ksu_handle_setresuid(ruid, euid, suid);' kernel/kernel/sys.c)" = "1" ] || { echo "ERROR: inline setresuid call count != 1 in kernel/sys.c"; exit 1; }
+          grep -q '5.10.239' kernel/kernel/sys.c || { echo "ERROR: 5.10.239 spoof missing after restore"; exit 1; }
+          grep -q 'susfs_spoof_uname' kernel/kernel/sys.c || { echo "ERROR: SUSFS uname spoof missing after restore"; exit 1; }
+          echo "r4 inline setresuid OK (single inline call site, 5.10.239 + SUSFS spoof preserved)"
+          # Stage 11 v1 scope gate: NoMount must be absent (v2 adds
+          # it next, on this FinaSU base).
+          test ! -e kernel/fs/nomount || { echo "ERROR: fs/nomount present (Stage 11 v1 must not carry NoMount; v2 adds it)"; exit 1; }
+          ! grep -q 'nomount' kernel/fs/Kconfig || { echo "ERROR: NoMount wiring still in fs/Kconfig"; exit 1; }
+          ! grep -q 'nomount' kernel/fs/Makefile || { echo "ERROR: NoMount wiring still in fs/Makefile"; exit 1; }
+          ! grep -q '^CONFIG_NOMOUNT=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_NOMOUNT present (v1 excludes NoMount)"; exit 1; }
+          ! grep -q '^CONFIG_KEYS=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KEYS present (Stage 11 block must be removed in v1)"; exit 1; }
+          echo "Stage 11 v1 scope OK (NoMount absent: no fs/nomount, no wiring, no NOMOUNT/KEYS)"
           # Stage 5 preservation gates (RAM c45cad18 + Gaming 7cf2404f):
           # Stage 3 swaps only the root driver; every Stage 5 default stays.
           for sym in CRYPTO_ZSTD IOSCHED_BFQ BFQ_GROUP_IOSCHED; do
@@ -515,117 +522,42 @@ jobs:
           grep -q 'tunables->up_rate_limit_us = 500;' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 schedutil 500us big-cluster up-rate missing (Stage 10 must preserve it)"; exit 1; }
           grep -q 'cpumask_test_cpu(6, policy->cpus)' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 schedutil big-cluster gate missing"; exit 1; }
           echo "Stage 10 Governors source/wiring gates OK (donor 1137338f95 pins, Reflex 0.4.0/Vorpal 2.2/KProfiles 6.0.0, Kconfig default-governor choice, switch helper, mtktscpu zone, 1-arg boosted_cpu_util, schedutil 500us preserved)"
-          # Stage 11 NoMount gates (source pin, wiring, defconfig,
-          # 4.14 compat invariants, SUSFS non-interference).
-          # Source: ZQZCC/NoMount my @ 255d004 (v2.3.1), the exact
-          # source the 6.6 Stage 7+NoMount build integrated.
-          for f in fs/nomount/Kconfig fs/nomount/Makefile fs/nomount/nomount.c fs/nomount/nomount.h; do
-            test -f "kernel/$f" || { echo "ERROR: $f missing"; exit 1; }
-          done
-          grep -q '255d004eed8fe32fcd74d99be45a05ea663cf238' kernel/fs/nomount/nomount.c || { echo "ERROR: NoMount pin 255d004 missing from nomount.c"; exit 1; }
-          grep -q '255d004eed8fe32fcd74d99be45a05ea663cf238' kernel/fs/nomount/nomount.h || { echo "ERROR: NoMount pin 255d004 missing from nomount.h"; exit 1; }
-          grep -q '255d004eed8fe32fcd74d99be45a05ea663cf238' kernel/fs/nomount/Kconfig || { echo "ERROR: NoMount pin 255d004 missing from fs/nomount/Kconfig"; exit 1; }
-          grep -q '#define NOMOUNT_BASE_VERSION "23"' kernel/fs/nomount/nomount.h || { echo "ERROR: NOMOUNT_BASE_VERSION is not 23 (v2.3.1)"; exit 1; }
-          grep -q 'MODULE_AUTHOR("maxsteeel")' kernel/fs/nomount/nomount.c || { echo "ERROR: NoMount author marker missing"; exit 1; }
-          grep -q 'MODULE_DESCRIPTION("NoMount Path Redirection VFS Subsystem")' kernel/fs/nomount/nomount.c || { echo "ERROR: NoMount module description missing"; exit 1; }
-          # Keyring control interface (metamodule probe/control path).
-          grep -q '.name = "nomount"' kernel/fs/nomount/nomount.c || { echo "ERROR: nomount key type name missing"; exit 1; }
-          grep -q 'register_key_type(&nm_key_type)' kernel/fs/nomount/nomount.c || { echo "ERROR: register_key_type missing (driver would never come up)"; exit 1; }
-          grep -q 'fs_initcall(nomount_init)' kernel/fs/nomount/nomount.c || { echo "ERROR: fs_initcall(nomount_init) missing"; exit 1; }
-          grep -q 'static int nm_key_preparse(struct key_preparsed_payload \*prep)' kernel/fs/nomount/nomount.c || { echo "ERROR: nm_key_preparse missing"; exit 1; }
-          grep -q 'if (!capable(CAP_SYS_ADMIN)) return -EPERM;' kernel/fs/nomount/nomount.c || { echo "ERROR: CAP_SYS_ADMIN gate missing from key preparse (control interface must stay root-only)"; exit 1; }
-          grep -q 'NM_CMD_GET_VERSION' kernel/fs/nomount/nomount.c || { echo "ERROR: GET_VERSION command missing (metamodule lkmloader probe needs it)"; exit 1; }
-          # VFS redirection design: runtime ops hijacking, virtual
-          # inodes, no mounts created.
-          grep -q 'ops->fake_iop.lookup = nm_hijacked_lookup' kernel/fs/nomount/nomount.c || { echo "ERROR: lookup hijack wiring missing"; exit 1; }
-          grep -q 'ops->fake_fop.iterate_shared = nm_hijacked_iterate_dir' kernel/fs/nomount/nomount.c || { echo "ERROR: iterate_shared hijack wiring missing"; exit 1; }
-          grep -q 'nm_sop->fake_sop.put_super = nm_hijacked_put_super' kernel/fs/nomount/nomount.c || { echo "ERROR: put_super hijack wiring missing"; exit 1; }
-          grep -q 'iget5_locked(dir->i_sb' kernel/fs/nomount/nomount.c || { echo "ERROR: iget5_locked virtual-inode creation missing"; exit 1; }
-          grep -q 'd_splice_alias(inode, dentry)' kernel/fs/nomount/nomount.c || { echo "ERROR: d_splice_alias materialization missing"; exit 1; }
-          grep -q '.d_revalidate = nm_d_revalidate' kernel/fs/nomount/nomount.c || { echo "ERROR: d_revalidate wiring missing"; exit 1; }
-          grep -q 'nm_is_uid_blocked' kernel/fs/nomount/nomount.c || { echo "ERROR: per-UID exclusion (nm_is_uid_blocked) missing"; exit 1; }
-          ! grep -q 'kern_mount\|vfs_kern_mount\|do_mount' kernel/fs/nomount/nomount.c || { echo "ERROR: NoMount source references mount creation (design must stay mount-free)"; exit 1; }
-          # SUSFS non-interference: Stage 11 must not patch the
-          # SUSFS hook sites, and the SUSFS hooks must still exist.
-          ! grep -qi 'nomount' kernel/fs/namei.c || { echo "ERROR: nomount code found in fs/namei.c (Stage 11 must not patch SUSFS lookup hook sites)"; exit 1; }
-          ! grep -qi 'nomount' kernel/fs/namespace.c || { echo "ERROR: nomount code found in fs/namespace.c (Stage 11 must not patch SUSFS mount hook sites)"; exit 1; }
-          grep -q 'susfs_is_inode_sus_path' kernel/fs/namei.c || { echo "ERROR: SUSFS sus_path lookup hooks missing from fs/namei.c"; exit 1; }
-          grep -q 'susfs_show_mountinfo' kernel/fs/proc_namespace.c || { echo "ERROR: SUSFS mountinfo filtering missing from fs/proc_namespace.c"; exit 1; }
-          test -f kernel/fs/susfs.c || { echo "ERROR: fs/susfs.c missing"; exit 1; }
-          grep -q '^CONFIG_KSU_SUSFS=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KSU_SUSFS off in defconfig (SUSFS must stay on)"; exit 1; }
-          # Kconfig + Makefile wiring (upstream Method 3 placement).
-          grep -q 'config NOMOUNT' kernel/fs/nomount/Kconfig || { echo "ERROR: config NOMOUNT missing"; exit 1; }
-          grep -q 'select KEYS' kernel/fs/nomount/Kconfig || { echo "ERROR: NOMOUNT does not select KEYS (keyring interface needs it)"; exit 1; }
-          grep -q 'source "fs/nomount/Kconfig"' kernel/fs/Kconfig || { echo "ERROR: fs/nomount/Kconfig source missing from fs/Kconfig"; exit 1; }
-          grep -q 'obj-$(CONFIG_NOMOUNT)' kernel/fs/Makefile || { echo "ERROR: nomount obj wiring missing from fs/Makefile"; exit 1; }
-          grep -q 'obj-$(CONFIG_NOMOUNT) += nomount.o' kernel/fs/nomount/Makefile || { echo "ERROR: nomount.o wiring missing from fs/nomount/Makefile"; exit 1; }
-          grep -q 'NM_HAS_XATTR__GET' kernel/fs/nomount/Makefile || { echo "ERROR: xattr __get probe missing from fs/nomount/Makefile"; exit 1; }
-          ! grep -qE 'ccflags.*-O3' kernel/fs/nomount/Makefile || { echo "ERROR: O3 flag present in fs/nomount/Makefile (no O3 on camellia)"; exit 1; }
-          # 4.14 compat invariants on this tree (direct header proofs).
-          grep -q 'vfs_getattr_nosec(&info->r_path, stat, request_mask, query_flags)' kernel/fs/nomount/nomount.c || { echo "ERROR: 4.11+ getattr path missing from nomount.c"; exit 1; }
-          grep -q 'int (\*getattr) (const struct path \*, struct kstat \*, u32, unsigned int)' kernel/include/linux/fs.h || { echo "ERROR: 4.11+ getattr signature missing from fs.h"; exit 1; }
-          grep -q 'DCACHE_OP_WEAK_REVALIDATE' kernel/include/linux/dcache.h || { echo "ERROR: DCACHE_OP_WEAK_REVALIDATE missing from dcache.h"; exit 1; }
-          grep -q 'DCACHE_OP_REAL' kernel/include/linux/dcache.h || { echo "ERROR: DCACHE_OP_REAL missing from dcache.h"; exit 1; }
-          grep -q 'iterate_shared' kernel/include/linux/fs.h || { echo "ERROR: iterate_shared missing from fs.h"; exit 1; }
-          grep -q 'lookup_one_len_unlocked' kernel/include/linux/namei.h || { echo "ERROR: lookup_one_len_unlocked missing from namei.h"; exit 1; }
-          grep -qE '\(\*__get\)' kernel/include/linux/xattr.h || { echo "ERROR: xattr __get member missing from xattr.h (NM_HAS_XATTR__GET probe would flip)"; exit 1; }
-          grep -q 'int (\*preparse)(struct key_preparsed_payload \*prep)' kernel/include/linux/key-type.h || { echo "ERROR: key preparse signature missing from key-type.h"; exit 1; }
-          grep -q 'int get_user_pages_fast(unsigned long start, int nr_pages, int write,' kernel/include/linux/mm.h || { echo "ERROR: 4.14 get_user_pages_fast write-bool signature missing from mm.h"; exit 1; }
-          grep -qE '#define FOLL_WRITE[[:space:]]+0x01' kernel/include/linux/mm.h || { echo "ERROR: FOLL_WRITE != 0x01 in mm.h (nomount GUP call would change meaning)"; exit 1; }
-          grep -q 'Phoenix 4.14: get_user_pages_fast' kernel/fs/nomount/nomount.c || { echo "ERROR: Phoenix GUP adaptation comment missing from nomount.c"; exit 1; }
-          # Defconfig: NoMount + KEYS on, Stage 10 governor set intact.
-          for sym in NOMOUNT KEYS CPU_FREQ_GOV_SCHEDUTIL CPU_FREQ_DEFAULT_GOV_REFLEX; do
-            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage11 CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
-          done
-          ! grep -q '^CONFIG_NOMOUNT=m$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_NOMOUNT=m in defconfig (must be built-in)"; exit 1; }
-          echo "Stage 11 NoMount source/wiring gates OK (ZQZCC/NoMount 255d004 v2.3.1, keyring control + CAP_SYS_ADMIN gate, runtime ops hijacking mount-free, SUSFS hook sites untouched, 4.14 compat invariants, NOMOUNT/KEYS/SCHEDUTIL/REFLEX defconfig)"
 
-      - name: 5. Clone SukiSU-Ultra @ pin, apply compat + SUSFS wiring, link driver
+      - name: 5. Clone FinaSU @ pin, apply 4.14 compat patch, link driver
         run: |
           set -eo pipefail
           rm -rf kernel/KernelSU
-          # Canonical URL: upstream renamed SukiSU-Ultra/SukiSU-Ultra ->
-          # SukiSU-Nova/SukiSU-Nova (old URL 301-redirects; pinned SHA
-          # 645ef986 still resolves there, verified 2026-12-09).
-          git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git kernel/KernelSU
-          git -C kernel/KernelSU checkout -b build "$SUKISU_SHA"
+          git clone https://github.com/HIZVOICE/FinaSU.git kernel/KernelSU
+          git -C kernel/KernelSU checkout -b build "$FINASU_SHA"
           COUNT="$(git -C kernel/KernelSU rev-list --count HEAD)"
-          echo "SukiSU-Ultra commit count: $COUNT (expect $SUKISU_COMMITS)"
-          [ "$COUNT" = "$SUKISU_COMMITS" ] || { echo "ERROR: commit count mismatch (KSU_VERSION would not be $KSU_VERSION)"; exit 1; }
-          CALC="$((40000 + COUNT - 2815))"
-          echo "KSU_VERSION computes to: $CALC (expect $KSU_VERSION)"
-          [ "$CALC" = "$KSU_VERSION" ] || { echo "ERROR: KSU_VERSION mismatch"; exit 1; }
-          # Upstream dropped its tags in the rename; re-create the release
-          # tag locally so KSU_VERSION_FULL reads v4.3.0-r2-645ef986@build
-          # (cosmetic only: KSU_VERSION comes from the local count).
-          git -C kernel/KernelSU tag v4.3.0-r2 "$SUKISU_SHA" || true
-          # Phoenix 4.14 compat patch (Voice-A v3-compat-4.14.patch +
-          # phoenix amendments: LSM hlist forced, objsec.h blob offsets,
-          # seccomp cache no-op below 5.9; 34 files / 113 hunks, verified
-          # clean on the pristine pin).
-          git -C kernel/KernelSU apply --check "$GITHUB_WORKSPACE/kernel/sukisu-compat-4.14-phoenix.patch"
-          git -C kernel/KernelSU apply "$GITHUB_WORKSPACE/kernel/sukisu-compat-4.14-phoenix.patch"
-          # KSU-side SUSFS wiring (Voice-A v3 susfs-sukisu-main.patch,
-          # unchanged; applies after the compat patch, as in v3 step 5e).
-          git -C kernel/KernelSU apply --check "$GITHUB_WORKSPACE/kernel/susfs-sukisu-main.patch"
-          git -C kernel/KernelSU apply "$GITHUB_WORKSPACE/kernel/susfs-sukisu-main.patch"
+          echo "FinaSU commit count: $COUNT (expect $FINASU_COMMITS)"
+          [ "$COUNT" = "$FINASU_COMMITS" ] || { echo "ERROR: commit count mismatch (KSU_VERSION would not be $KSU_VERSION)"; exit 1; }
+          git -C kernel/KernelSU fetch --tags https://github.com/LyraVoid/FinaSU.git || echo "WARNING: tag fetch failed (version-full will read vunknown)"
+          # 4.14 compat patch (Voice-A v2 patch, verified unchanged on
+          # this pin: 37 files / 122 hunks, zero re-anchoring; r4
+          # reverts the r3 setresuid guard change — the dispatcher hook
+          # stays unregistered under CONFIG_KSU_SUSFS and the inline
+          # sys.c call site is the single handler entry — and adds the
+          # lazy SID re-resolve, post-fs-data crowning and NO_SU guard).
+          git -C kernel/KernelSU apply --check "$GITHUB_WORKSPACE/kernel/finasu-compat-4.14.patch"
+          git -C kernel/KernelSU apply "$GITHUB_WORKSPACE/kernel/finasu-compat-4.14.patch"
           git -C kernel/KernelSU diff --stat | tail -3
-          grep -q 'KSU_PHOENIX_LSM_HLIST' kernel/KernelSU/kernel/hook/lsm_hook.c || { echo "ERROR: phoenix LSM hlist amendment missing after patch"; exit 1; }
-          grep -q 'config KSU_SUSFS' kernel/KernelSU/kernel/Kconfig || { echo "ERROR: KSU_SUSFS Kconfig missing after SUSFS wiring patch"; exit 1; }
-          grep -q 'ksu_handle_sys_reboot' kernel/KernelSU/kernel/supercall/dispatch.c || { echo "ERROR: SUSFS reboot dispatch missing in driver"; exit 1; }
-          grep -q 'susfs_is_current_ksu_domain' kernel/KernelSU/kernel/selinux/selinux.c || { echo "ERROR: SUSFS domain helpers missing in driver"; exit 1; }
-          # setresuid: dispatcher registration must be unconditional (no
-          # CONFIG_KSU_SUSFS guard — that guard is FinaSU's, and is why r4
-          # needed the inline call) and the handler must be the 2-arg form.
-          grep -q 'ksu_register_syscall_hook(__NR_setresuid, ksu_hook_setresuid)' kernel/KernelSU/kernel/hook/syscall_hook_manager.c || { echo "ERROR: setresuid dispatcher registration missing in SukiSU"; exit 1; }
-          grep -q 'int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)' kernel/KernelSU/kernel/hook/setuid_hook.c || { echo "ERROR: SukiSU 2-arg setresuid handler missing"; exit 1; }
-          grep -q 'ksu_handle_setresuid(old_uid, current_uid().val)' kernel/KernelSU/kernel/hook/syscall_event_bridge.c || { echo "ERROR: SukiSU post-commit setresuid bridge call missing"; exit 1; }
+          grep -q 'ksu_call_orig_syscall' kernel/KernelSU/kernel/hook/syscall_hook.h || { echo "ERROR: compat helper ksu_call_orig_syscall missing after patch"; exit 1; }
+          grep -q 'sys_ni_syscall' kernel/KernelSU/kernel/hook/arm64/syscall_hook.c || { echo "ERROR: ni_syscall 4.14 lookup missing after patch"; exit 1; }
+          # r4 gates: dispatcher setresuid hook must stay unregistered
+          # under SUSFS (inline call site is the only entry), and the
+          # three r4 driver fixes must be present.
+          grep -q '#ifndef CONFIG_KSU_SUSFS' kernel/KernelSU/kernel/hook/syscall_hook_manager.c || { echo "ERROR: setresuid dispatcher guard not reverted to CONFIG_KSU_SUSFS (r4)"; exit 1; }
+          ! grep -q '#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE' kernel/KernelSU/kernel/hook/syscall_hook_manager.c || { echo "ERROR: r3 guard change still present (r4 must revert it)"; exit 1; }
+          grep -q 'susfs_resolve_sid_lazy' kernel/KernelSU/kernel/selinux/selinux.c || { echo "ERROR: lazy SID re-resolve missing (r4)"; exit 1; }
+          grep -q 'track_throne(false);' kernel/KernelSU/kernel/runtime/boot_event.c || { echo "ERROR: post-fs-data crowning missing (r4)"; exit 1; }
+          grep -q 'ksu_is_manager_appid_valid()' kernel/KernelSU/kernel/hook/setuid_hook.c || { echo "ERROR: NO_SU guard missing (r4)"; exit 1; }
           # Driver symlink (commit helper cannot write mode-120000
-          # blobs; recreate exactly as Voice-A base / Stage 2).
+          # blobs; recreate exactly as FinaSU setup.sh / Voice-A base).
           ln -sfn ../KernelSU/kernel kernel/drivers/kernelsu
           test -L kernel/drivers/kernelsu
           test -f kernel/drivers/kernelsu/Kconfig
-          echo "SukiSU-Ultra driver OK (pin $SUKISU_SHA, count $COUNT, compat + SUSFS wiring applied, symlink in place)"
+          echo "FinaSU driver OK (pin $FINASU_SHA, count $COUNT, compat applied, symlink in place)"
 
       - name: 6. Add swap (runner headroom, best-effort)
         run: |
@@ -637,7 +569,7 @@ jobs:
           free -h
           swapon --show || true
 
-      - name: 7. Build Image.gz + dtbs (ZyC recipe + SukiSU preinit)
+      - name: 7. Build Image.gz + dtbs (ZyC recipe + FinaSU preinit)
         run: |
           set -eo pipefail
           cd kernel
@@ -647,6 +579,14 @@ jobs:
           clang --version | head -1
           mkdir -p out
           make O=out ARCH=arm64 camellia_defconfig 2>&1 | tee "$GITHUB_WORKSPACE/defconfig.log"
+          echo "Stage 11 v1 resolved .config (KSU):"
+          grep -E '^CONFIG_(KSU|KSU_HOOK_TRACEPOINT|KSU_SUSFS|KSU_HOOK_SUSFS_INLINE|NOMOUNT)=' out/.config || true
+          for sym in KSU KSU_HOOK_TRACEPOINT KSU_SUSFS; do
+            grep -q "^CONFIG_${sym}=y$" out/.config || { echo "ERROR: CONFIG_${sym} dropped in resolved .config (FinaSU wiring)"; exit 1; }
+          done
+          ! grep -q '^CONFIG_KSU_HOOK_SUSFS_INLINE=y$' out/.config || { echo "ERROR: CONFIG_KSU_HOOK_SUSFS_INLINE resolved on (tracepoint backend must stay)"; exit 1; }
+          ! grep -q '^CONFIG_NOMOUNT=y$' out/.config || { echo "ERROR: CONFIG_NOMOUNT resolved on (v1 excludes NoMount)"; exit 1; }
+          echo "Stage 11 v1 resolved-.config gates OK (KSU + HOOK_TRACEPOINT + SUSFS =y, inline backend off, NoMount off)"
           # Stage 6 fail-fast gate on the resolved .config (before the
           # long compile): proves the BBR/fq_codel choices actually
           # resolved (the 6.6 Stage 9 choice-visibility trap) and that
@@ -707,18 +647,9 @@ jobs:
           grep -q '^CONFIG_KP_DEFAULT_MODE=0$' out/.config || { echo "ERROR: KP_DEFAULT_MODE != 0 in resolved .config"; exit 1; }
           ! grep -q '^CONFIG_AUTO_KPROFILES=y$' out/.config || { echo "ERROR: AUTO_KPROFILES resolved on (must stay NONE on MTK)"; exit 1; }
           echo "Stage 10 Governors resolved-.config gates OK (DEFAULT_GOV_REFLEX=y, REFLEX/VORPAL/SCHEDUTIL/KPROFILES =y, KP_DEFAULT_MODE=0, AUTO_KPROFILES_NONE=y)"
-          echo "Stage 11 resolved .config (NoMount):"
-          grep -E '^CONFIG_(NOMOUNT|KEYS|KEYS_DEBUG_PROC_KEYS|CPU_FREQ_GOV_SCHEDUTIL|CPU_FREQ_DEFAULT_GOV_REFLEX)=' out/.config || true
-          grep -q '^CONFIG_NOMOUNT=y$' out/.config || { echo "ERROR: CONFIG_NOMOUNT dropped in resolved .config (unmet dependency)"; exit 1; }
-          ! grep -q '^CONFIG_NOMOUNT=m$' out/.config || { echo "ERROR: CONFIG_NOMOUNT resolved as module (must be built-in)"; exit 1; }
-          grep -q '^CONFIG_KEYS=y$' out/.config || { echo "ERROR: CONFIG_KEYS dropped in resolved .config (keyring interface would be missing)"; exit 1; }
-          grep -q '^CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y$' out/.config || { echo "ERROR: CONFIG_CPU_FREQ_GOV_SCHEDUTIL dropped in resolved .config (Stage 10 preservation)"; exit 1; }
-          grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_REFLEX=y$' out/.config || { echo "ERROR: DEFAULT_GOV_REFLEX dropped in resolved .config (Stage 10 preservation)"; exit 1; }
-          echo "Stage 11 NoMount resolved-.config gates OK (NOMOUNT=y built-in, KEYS=y, SCHEDUTIL/REFLEX preserved)"
-          # SukiSU preinit is conditional on the UAPI headers existing
-          # (Kbuild gates preinit.o/blob.o on the unistd.h wildcard);
-          # there is no KSU_REQUIRE_PREINIT in SukiSU, so step 8 greps
-          # the build log for preinit.o/blob.o instead.
+          # FinaSU preinit needs installed UAPI headers (Stage 2 r4
+          # recipe); KSU_REQUIRE_PREINIT=1 makes a missing header dir
+          # a hard error, so a green build proves preinit is on.
           make O=out ARCH=arm64 headers_install 2>&1 | tee "$GITHUB_WORKSPACE/headers_install.log"
           test -f out/usr/include/linux/unistd.h || { echo "ERROR: headers_install did not produce out/usr/include/linux/unistd.h"; exit 1; }
           make -j"$(nproc --all)" O=out \
@@ -729,9 +660,10 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             KCFLAGS="-Wno-error=default-const-init-var-unsafe" \
-            KSU_EXPECTED_SIZE="$KSU_EXPECTED_SIZE" \
-            KSU_EXPECTED_HASH="$KSU_EXPECTED_HASH" \
-            KSU_PACKAGE_NAME="$KSU_PACKAGE_NAME" \
+            KSU_REQUIRE_PREINIT=1 \
+            KSU_EXPECTED_SIZE2="$KSU_EXPECTED_SIZE2" \
+            KSU_EXPECTED_HASH2="$KSU_EXPECTED_HASH2" \
+            KSU_SECOND_SIGNATURE_RELEASE=1 \
             Image.gz dtbs mediatek/mt6833.dtb 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
           ls -lh out/arch/arm64/boot/Image.gz
           find out/arch/arm64/boot -name '*.dtb' | head -5 || true
@@ -740,10 +672,10 @@ jobs:
         run: |
           set -eo pipefail
           grep -F "drivers/rekernel/rekernel_binder.o" build.log || { echo "ERROR: rekernel_binder.o not in build log (Re-Kernel did not compile)"; exit 1; }
-          grep -F "SukiSU-Ultra version: $KSU_VERSION" build.log || { echo "ERROR: Kbuild did not report SukiSU-Ultra version $KSU_VERSION"; exit 1; }
+          grep -F "KernelSU version: $KSU_VERSION" build.log || { echo "ERROR: Kbuild did not report KernelSU version $KSU_VERSION (FinaSU 33174)"; exit 1; }
+          ! grep -F "SukiSU-Ultra version" build.log || { echo "ERROR: SukiSU version banner in build log (wrong driver built)"; exit 1; }
           grep -F "preinit/preinit.o" build.log || { echo "ERROR: preinit.o not in build log (preinit is off — headers_install did not take)"; exit 1; }
           grep -F "preinit/blob.o" build.log || { echo "ERROR: blob.o not in build log (preinit is off)"; exit 1; }
-          grep -F "KernelSU Manager package name: $KSU_PACKAGE_NAME" build.log || { echo "ERROR: manager package name mismatch in build log"; exit 1; }
           echo "built .config eBPF symbols:"
           grep -E '^#? ?CONFIG_(BPF|BPF_SYSCALL|CGROUP_BPF|BPF_JIT|BPF_JIT_ALWAYS_ON|BPF_EVENTS|NET_CLS_BPF|NET_ACT_BPF|LWTUNNEL|LWTUNNEL_BPF|NETFILTER_XT_MATCH_BPF|INET_DIAG|INET_TCP_DIAG|INET_UDP_DIAG|SOCK_CGROUP_DATA)[= ]' kernel/out/.config || true
           for sym in BPF BPF_SYSCALL CGROUP_BPF BPF_JIT BPF_EVENTS \
@@ -754,16 +686,17 @@ jobs:
           ! grep -q '^# CONFIG_BPF_JIT_ALWAYS_ON is not set$' kernel/out/.config || { echo "ERROR: CONFIG_BPF_JIT_ALWAYS_ON explicitly off in built .config"; exit 1; }
           grep -q '^CONFIG_TOUCHSCREEN_FTS=y$' kernel/out/.config || { echo "ERROR: CONFIG_TOUCHSCREEN_FTS off in built .config"; exit 1; }
           echo ".config phoenix gates OK (eBPF set, FTS8722 on)"
-          # SukiSU + SUSFS gates (SUSFS stays live; KPM off, no hook-backend symbol).
-          for sym in KSU EXT4_FS OVERLAY_FS KALLSYMS_ALL KPROBES \
+          # FinaSU + SUSFS gates (SUSFS stays live; tracepoint backend).
+          for sym in KSU KSU_HOOK_TRACEPOINT EXT4_FS OVERLAY_FS KALLSYMS_ALL KPROBES \
                      KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
                      KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
                      KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
             grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
           done
-          ! grep -q '^CONFIG_KPM=y$' kernel/out/.config || { echo "ERROR: CONFIG_KPM is on (must stay off, round-1 rule)"; exit 1; }
-          ! grep -q '^CONFIG_KSU_HOOK_TRACEPOINT=y$' kernel/out/.config || { echo "ERROR: CONFIG_KSU_HOOK_TRACEPOINT in built .config (symbol must not exist in SukiSU)"; exit 1; }
-          echo ".config SukiSU/SUSFS gates OK (KSU 41150, kprobes+tracepoint hooks, SUSFS + 9 sub-options, KPM off)"
+          ! grep -q '^CONFIG_KSU_HOOK_SUSFS_INLINE=y$' kernel/out/.config || { echo "ERROR: CONFIG_KSU_HOOK_SUSFS_INLINE is on (tracepoint backend must stay)"; exit 1; }
+          ! grep -q '^CONFIG_KPM=y$' kernel/out/.config || { echo "ERROR: CONFIG_KPM is on (must stay off)"; exit 1; }
+          ! grep -q '^CONFIG_NOMOUNT=y$' kernel/out/.config || { echo "ERROR: CONFIG_NOMOUNT in built .config (v1 excludes NoMount)"; exit 1; }
+          echo ".config FinaSU/SUSFS gates OK (KSU 33174, tracepoint backend, SUSFS + 9 sub-options, NoMount off)"
           # Stage 5 preservation, post-build (mirrors phoenix-stage5.yml gates).
           for sym in CRYPTO_ZSTD IOSCHED_BFQ BFQ_GROUP_IOSCHED; do
             grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage5 CONFIG_${sym} off in built .config"; exit 1; }
@@ -988,46 +921,6 @@ jobs:
           print("Stage 10 symbol gates OK (pelt decay, switch helper, reflex/vorpal/schedutil governors, KProfiles linked)")
           PYEOF
           echo ".config Stage 10 Governors gates OK (DEFAULT_GOV_REFLEX=y, reflex/vorpal/schedutil + kprofiles objects built, switch helper + pelt decay linked)"
-          # Stage 11 NoMount gates (post-build: built .config,
-          # nomount objects, System.map symbols; image strings in
-          # the image check below).
-          grep -q '^CONFIG_NOMOUNT=y$' kernel/out/.config || { echo "ERROR: CONFIG_NOMOUNT off in built .config"; exit 1; }
-          grep -q '^CONFIG_KEYS=y$' kernel/out/.config || { echo "ERROR: CONFIG_KEYS off in built .config"; exit 1; }
-          grep -q '^CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y$' kernel/out/.config || { echo "ERROR: SCHEDUTIL off in built .config (Stage 10 preservation)"; exit 1; }
-          grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_REFLEX=y$' kernel/out/.config || { echo "ERROR: DEFAULT_GOV_REFLEX off in built .config (Stage 10 preservation)"; exit 1; }
-          test -f kernel/out/fs/nomount/nomount.o || { echo "ERROR: fs/nomount/nomount.o missing from build output"; exit 1; }
-          test -f kernel/out/fs/nomount/built-in.a || { echo "ERROR: fs/nomount/built-in.a missing (nomount not linked built-in)"; exit 1; }
-          grep -aq 'register_key_type' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o does not reference register_key_type"; exit 1; }
-          grep -aq 'unregister_key_type' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o does not reference unregister_key_type"; exit 1; }
-          grep -aq 'iget5_locked' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o does not reference iget5_locked (virtual inodes)"; exit 1; }
-          grep -aq 'd_splice_alias' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o does not reference d_splice_alias"; exit 1; }
-          grep -aq 'lookup_one_len_unlocked' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o does not reference lookup_one_len_unlocked"; exit 1; }
-          grep -aq 'kern_path' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o does not reference kern_path (backing resolution)"; exit 1; }
-          grep -aq 'NoMount' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o carries no NoMount strings"; exit 1; }
-          grep -aq 'nomount' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o carries no nomount key-type name"; exit 1; }
-          grep -aq 'nomount.o' kernel/out/fs/nomount/built-in.a || { echo "ERROR: built-in.a does not carry nomount.o"; exit 1; }
-          python3 - <<'PYEOF'
-          syms = set()
-          for line in open("kernel/out/System.map"):
-              parts = line.split()
-              if len(parts) >= 3:
-                  syms.add(parts[2].split(".")[0])
-          def need(label, names):
-              hit = [n for n in names if n in syms]
-              assert hit, f"{label}: none of {names} in System.map"
-              print(f"{label}: {hit}")
-          need("nomount init", ["nomount_init"])
-          need("nomount key control", ["nm_key_preparse", "nm_process_payload", "nm_key_type"])
-          need("nomount lookup hijack", ["nm_hijacked_lookup", "nm_dir_lookup", "nm_materialize_rule"])
-          need("nomount readdir hijack", ["nm_hijacked_iterate_dir", "nm_dir_iterate_dir", "nm_iterate_view"])
-          need("nomount superblock hijack", ["nm_hijacked_put_super", "nm_hijack_superblock", "nm_hijack_dir_ops"])
-          need("nomount dentry revalidate", ["nm_d_revalidate", "nm_d_weak_revalidate", "nm_d_revalidate_common"])
-          need("nomount rule engine", ["nm_add_rule", "nm_del_rule", "nm_select_rule", "nm_resolve_rule_from_leaf"])
-          need("keyring core linked", ["register_key_type", "key_type_keyring"])
-          need("schedutil preserved", ["schedutil_gov", "sugov_init"])
-          print("Stage 11 symbol gates OK (nomount init/key-control/hijacks/revalidate/rule-engine + keyring core linked)")
-          PYEOF
-          echo ".config Stage 11 NoMount gates OK (NOMOUNT=y + KEYS=y built-in, nomount.o + built-in.a built, keyring/virtual-inode references present)"
           python3 - <<'PYEOF'
           import re, zlib
           p = "kernel/out/arch/arm64/boot/Image.gz"
@@ -1050,8 +943,11 @@ jobs:
           assert susfs > 0, "no SUSFS strings in the image (SUSFS did not build in)"
           suki = raw.count(b"SukiSU")
           print("SukiSU string hits:", suki)
-          assert suki > 0, "no SukiSU strings in the image (wrong driver built in)"
-          assert b"com.sukisu.nova" in raw, "manager package com.sukisu.nova not in image"
+          assert suki == 0, "SukiSU strings in the image (wrong driver built in; v1 must be FinaSU-only)"
+          assert b"com.sukisu.nova" not in raw, "SukiSU manager package in image (wrong driver)"
+          assert b"me.yuki.fina" in raw, "FinaSU manager package me.yuki.fina not in image"
+          assert raw.count(b"NoMount") == 0, "NoMount strings in the image (v1 excludes NoMount; v2 adds it)"
+          print("FinaSU image strings OK (me.yuki.fina present, SukiSU + NoMount absent)")
           assert b"fq_codel" in raw, "fq_codel string not in image (sch_fq_codel did not build in)"
           assert b"ip_set" in raw, "ip_set string not in image (IPSet did not build in)"
           assert b"nf_tables" in raw, "nf_tables string not in image (nftables did not build in)"
@@ -1087,11 +983,6 @@ jobs:
           assert b"schedutil" in raw, "schedutil string not in image (schedutil must stay compiled)"
           assert b"up_rate_limit_us" in raw, "schedutil up_rate_limit_us tunable not in image"
           print("Stage 10 image strings OK (Reflex/Vorpal banners + tunables, mtktscpu, KProfiles 6.0.0, schedutil preserved)")
-          assert raw.count(b"NoMount") >= 2, "too few NoMount strings in image (nomount.o did not build in)"
-          assert b"nomount" in raw, "nomount key-type name not in image"
-          assert b"Loaded successfully" in raw, "NoMount init success string not in image"
-          assert b"NoMount Path Redirection VFS Subsystem" in raw or raw.count(b"NoMount:") >= 2, "NoMount log-prefix strings not in image"
-          print("Stage 11 image strings OK (NoMount log prefix + key-type name + init string)")
           print("ALL IMAGE CHECKS PASSED")
           PYEOF
 
@@ -1152,7 +1043,7 @@ jobs:
         run: |
           set -eo pipefail
           SHORT_SHA="$(git -C kernel rev-parse --short=7 HEAD)"
-          TAG="phoenix-debug-$(date -u +%Y%m%d)-${SHORT_SHA}-s11nomount"
+          TAG="phoenix-debug-$(date -u +%Y%m%d)-${SHORT_SHA}-s11v1finasu"
           ZIP_SHA256="$(cut -d' ' -f1 "$ZIP_NAME.sha256")"
           DTB_SHA256="$(cut -d' ' -f1 dtb.img.sha256)"
           DTB_SIZE="$(stat -c%s AnyKernel3/dtb.img)"
@@ -1160,52 +1051,49 @@ jobs:
           cat > release-notes.md <<EOF
           ## DEBUG BUILD — not yet phone-tested
 
-          Phoenix Stage 11 NoMount for camellia (Redmi Note 10 5G): the NoMount VFS path-redirection driver is integrated built-in, so KernelSU modules can be injected into system paths without creating any mount — injected files never appear in /proc/mounts. Port of the 6.6 Voice Stage 7+NoMount build, stacked on the Stage 10 Governors build (afe4ca3) with Stage 3 SukiSU, Stage 5 packs, Stage 6 NET, Stage 7 KSM/WQ, Stage 8 ramoops and Stage 9 Re-Kernel preserved. The kernel driver alone injects nothing: the NoMount v2.3.1 metamodule zip (userspace half) must be flashed in the SukiSU manager and NoMount selected as the mount engine. This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback: the Stage 10 zip (pre-release phoenix-debug-20261210-afe4ca3-s10gov) — Stage 11 does not change the dts, so its dtb.img matches Stage 10's and flashing it reverts kernel and dtb together. Backing up the current boot image before flashing is still recommended.
+          Phoenix Stage 11 v1 (FinaSU restore, no NoMount) for camellia (Redmi Note 10 5G): per Hizvoice's redirect (2026-12-10, "Put finasu back remove sikusiku for now we will add it later stage 18 all stages finasu from now own") and the v1/v2 split, Stage 11 ships in two builds — v1 (this build) swaps the root driver back from SukiSU-Ultra 41150 to FinaSU 33174 + SUSFS v2.3.0 on the Stage 10 feature set (Governors, Re-Kernel, ramoops, KSM/WQ, NET, Stage 5 packs) WITHOUT NoMount; v2 (next) adds NoMount on this FinaSU base. This v1 zip is the FinaSU cumulative phone-test target for Stages 5–10 features; the SukiSU-based Stage 3/6/7/8/9/10 zips stay published as debug history, superseded as test targets. Stages 12–17 will stack FinaSU-based; Stage 18 later re-applies SukiSU as a variant. This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback: the phone-proven Stage 5 fast-charge zip (pre-release phoenix-debug-20261209-a9bb2801-s5charge, FinaSU-based, same root stack as this build). Backing up the current boot image before flashing is recommended (this zip carries dtb.img; the Stage 5 zip carries none, so a full revert to the exact Stage 5 state also restores the backed-up boot image).
 
-          - Zip: \`$ZIP_NAME\`
-          - SHA-256: \`$ZIP_SHA256\`
-          - DTB (dtb.img in zip): SHA-256 \`$DTB_SHA256\`, $DTB_SIZE bytes (built mt6833.dtb, decompiled and gated in CI: ramoops@60000000 + __symbols__; dts unchanged from Stage 10)
-          - Kernel commit: \`$GITHUB_SHA\` (phoenix base: aLpHa-Git-69 flyme @ a61b2f5c + Stage 0 fixes + Stage 1 SUSFS + Stage 3 SukiSU + Stage 5 packs + Stage 6 NET + Stage 7 KSM/WQ + Stage 8 ramoops + Stage 9 Re-Kernel + Stage 10 Governors + Stage 11 NoMount)
+          - Zip: `$ZIP_NAME`
+          - SHA-256: `$ZIP_SHA256`
+          - DTB (dtb.img in zip): SHA-256 `$DTB_SHA256`, $DTB_SIZE bytes (built mt6833.dtb, decompiled and gated in CI: ramoops@60000000 + __symbols__; dts unchanged from Stage 10)
+          - Kernel commit: `$GITHUB_SHA` (phoenix base: aLpHa-Git-69 flyme @ a61b2f5c + Stage 0 fixes + Stage 1 SUSFS + Stage 2 FinaSU r4 + Stage 5 packs + Stage 6 NET + Stage 7 KSM/WQ + Stage 8 ramoops + Stage 9 Re-Kernel + Stage 10 Governors + Stage 11 v1 FinaSU restore; Stage 3 SukiSU swap reversed, NoMount not included)
           - Toolchain: ZyC Clang 22.0.0git-20250928 (LLVM=1, upstream build.sh recipe)
           - Build run: $RUN_URL
 
           ### Full list of changes in this build
 
-          Stage 11 NoMount (new in this build):
-          - Source (pinned): ZQZCC/NoMount (https://github.com/ZQZCC/NoMount) branch my @ 255d004eed8fe32fcd74d99be45a05ea663cf238 ("kernel: streamline rule lookup and pagination"), module v2.3.1 — the exact source the 6.6 Voice Stage 7+NoMount build integrated (its BUILD-REPORT pins ZQZCC/NoMount my @ 255d004, kernel/src/* copied to fs/nomount/, Method 3 manual integration). Upstream my has since moved to v2.4.0+; Stage 11 deliberately keeps v2.3.1 so the kernel driver matches the v2.3.1 metamodule userspace half.
-          - Driver (fs/nomount/: nomount.c, nomount.h, Kconfig, Makefile; built-in, CONFIG_NOMOUNT=y + CONFIG_KEYS=y): registers the "nomount" key type at fs_initcall. Userspace (the metamodule's nm binary) sends rule payloads through add_key; the key preparse handler is CAP_SYS_ADMIN-gated, copies the payload from a pinned user page, and applies commands (add/delete rule, UID block list, version query, rule listing). Rules map a virtual path to a backing path with per-UID targeting and deny ranges, whiteouts (hide a real file), opaque dirs, and virtual directories.
-          - VFS redirection design: no mounts, no vfsmounts, no namei/namespace patches. When a rule targets a path, NoMount hijacks the anchor directory's inode ops (lookup/unlink/rename/rmdir/link), file ops (iterate_shared/iterate) and dentry ops (d_revalidate/d_weak_revalidate), plus the superblock ops (put_super/drop_inode/evict_inode/sync_fs), export ops (encode_fh) and xattr handlers — each fake ops struct wraps the original and falls through for non-rule paths. Injected entries materialize as virtual inodes (iget5_locked on the anchor superblock, d_splice_alias) whose reads/writes/mmap/splice/xattr forward to the real backing file opened via its real path; readdir merges virtual children into the real listing; d_revalidate re-checks rule/UID state so exclusions take effect without remounting. Cleanup (rule removal, shutdown sync, put_super) restores the original ops. Because nothing is mounted, /proc/mounts and mountinfo show no module mounts at all — the hiding is structural, not filtered.
-          - SUSFS/SukiSU interplay (verified against the tree, CI-gated): SUSFS v2.3.0 mount hiding works on real mounts only (fake mnt_id allocation in fs/namespace.c, show_mountinfo filtering in fs/proc_namespace.c, sus_mount spoofed mnt_ids) — NoMount injections are not mounts, so those filters never see them and there is nothing to double-hide. SukiSU's per-app umount (do_umount in the setresuid path) operates on mount namespaces and is a no-op for NoMount paths. SUSFS sus_path hiding (fs/namei.c lookup hooks + fs/readdir.c filldir filters, keyed on the real inode) is an independent layer: a NoMount-injected file is a virtual inode, so sus_path rules do not match it — use NoMount's own per-UID exclusion (WebUI) to hide injected files from specific apps, not sus_path. Stage 11 patches no SUSFS hook site (CI asserts fs/namei.c + fs/namespace.c carry no nomount code and the SUSFS hooks remain). Userspace: select NoMount as the mount engine in the manager — the metamodule replaces magic mount for the modules it handles; do not run both engines on the same module (double injection).
-          - Userspace half REQUIRED: flash NoMount-v2.3.1-release-785.zip (588,142 B, SHA-256 f430f0c881521dc8e3bf84d29ef8c6ac1ff86af152a44ef0735613f30bac445e) from https://github.com/maxsteeel/nomount/releases/download/v2.3.1/NoMount-v2.3.1-release-785.zip in the SukiSU manager, then reboot (ZQZCC/NoMount carries no releases; maxsteeel/nomount is the release home, same author/version as the kernel source). The metamodule probes the driver first (lkmloader version): with this kernel the built-in driver answers, so no LKM is loaded (the release LKMs only cover GKI 5.10-6.12 and never matched this vendor kernel — that was the old "could not be matched" manager error). Then select NoMount as the mount engine; modules installed afterwards are injected via VFS redirection, with per-app UID exclusion in the NoMount WebUI.
-          - Phoenix 4.14 adaptations: fs/nomount/Makefile drops upstream's per-file O3 flag (house rule: no O3 on camellia — the 6.6 Stage 2 O3 build hung the phone on the logo; nomount.o builds at the kernel default O2; CI gates the flag's absence). No driver source changes were needed: upstream's version guards cover 4.14 — getattr (4.11+ signature + vfs_getattr_nosec), iterate+iterate_shared, DCACHE_OP_WEAK_REVALIDATE/DCACHE_OP_REAL, lookup_one_len_unlocked, xattr __get (phoenix xattr.h carries the __get member, so the Makefile probe defines NM_HAS_XATTR__GET), key preparse, evict/drop_inode, iget5_locked/d_splice_alias, get_user_pages_fast FOLL_WRITE — all verified by direct header reads and re-gated in CI. The Makefile commit-count probe stays inert in-tree, so the driver reports base version "23".
-          - Wiring: fs/Kconfig gains source "fs/nomount/Kconfig" before the final endmenu; fs/Makefile gains obj-\$(CONFIG_NOMOUNT) += nomount/ (upstream setup.sh / 6.6 placement). Defconfig: CONFIG_NOMOUNT=y + CONFIG_KEYS=y explicit (Kconfig also defaults y and selects KEYS). CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y stays explicit and Reflex stays the default governor (Stage 10 preserved, CI-gated).
-          - CI gates: NoMount pin 255d004 in all sources + base version "23", keyring interface (key type "nomount", register_key_type, fs_initcall, CAP_SYS_ADMIN preparse gate, GET_VERSION), redirection design invariants (lookup/iterate/put_super hijack wiring, iget5_locked + d_splice_alias, d_revalidate, per-UID exclusion, no mount-creation references), SUSFS non-interference (no nomount code in namei.c/namespace.c, SUSFS hooks + fs/susfs.c + KSU_SUSFS=y present), Kconfig/Makefile wiring + O3-flag absence, 4.14 compat header proofs, defconfig proofs (NOMOUNT/KEYS/SCHEDUTIL/REFLEX =y, NOMOUNT not =m), fail-fast resolved-.config proofs, built-.config proofs + nomount.o/built-in.a + object reference checks (register_key_type, iget5_locked, d_splice_alias, lookup_one_len_unlocked, kern_path), System.map symbols (nomount_init, key control, hijacks, revalidate, rule engine, keyring core), image strings (NoMount log prefix, key-type name, init string), plus all Stage 10/9/8/7/6/3/5 preservation gates and the dtb.img delivery gates carried forward.
+          Stage 11 v1 FinaSU restore (new in this build — reverses Stage 3's driver swap only):
+          - Root driver: SukiSU-Ultra 41150 → FinaSU 33174 (HIZVOICE/FinaSU @ fbf8e003, 3174 commits; manager me.yuki.fina v1.5.0 — the phone-proven Stage 1+2/5 root stack). SUSFS stays v2.3.0; the Stage 1 SUSFS kernel patch, reboot dispatch and drivers wiring are untouched.
+          - kernel/sys.c: r4 inline setresuid call restored (extern + (void)ksu_handle_setresuid(ruid, euid, suid); at the top of setresuid, CONFIG_KSU_SUSFS-gated, exactly one call site, CI-gated). FinaSU registers its dispatcher hook only #ifndef CONFIG_KSU_SUSFS, so the inline site is the single handler entry — the r4 design that phone-passed on 2026-12-09. The 5.10.239 BPF spoof and SUSFS uname spoof with BPF-daemon exemption are preserved.
+          - finasu-compat-4.14.patch at repo root (r4 version, 37 files / 122 hunks: 4.14 compat + dispatcher guard reverted + lazy zygote_next SID re-resolve + post-fs-data crowning + NO_SU guard + seccomp-cache no-op below 5.9) and susfs-setresuid-inline-phoenix.patch as provenance. sukisu-compat-4.14-phoenix.patch and susfs-sukisu-main.patch deleted (git history retains them; Stage 18 will re-add the SukiSU variant). phoenix-stage3.yml stays in the repo for Stage 18 reuse.
+          - Defconfig: CONFIG_KSU_HOOK_TRACEPOINT=y restored (FinaSU tracepoint hook backend). Delta vs the Stage 10 head (afe4ca3) defconfig is exactly this one KSU-wiring line (proven by diff) — every Stage 6–10 symbol is preserved.
+          - NoMount excluded in v1 (v2 adds it next): no fs/nomount/ driver, no fs/Kconfig + fs/Makefile wiring, no CONFIG_NOMOUNT/CONFIG_KEYS — CI gates assert the absence in tree, resolved .config, built .config and image strings. Tree proof: diff vs afe4ca3 (Stage 10 head) shows only driver-swap files (kernel/sys.c inline call, defconfig KSU wiring, patch files, workflow).
+          - Workflow: new phoenix-stage11v1.yml (Stage 10 workflow with the Stage 2 r4 FinaSU driver steps: FinaSU clone @ fbf8e003, compat apply, drivers/kernelsu symlink, 33174 gates; dtb.img packaging and all Stages 5–10 preservation gates carried; FinaSU gates assert the inline setresuid site, the 33174 banner, me.yuki.fina in the image, and SukiSU + NoMount absence).
 
-          Unchanged from Stage 10 (afe4ca3):
-          - Governors: Reflex v0.4.0 default (Kconfig choice), Vorpal v2.2 selectable, schedutil compiled with Stage 5 500us tuning, KProfiles 6.0.0 (kp_mode 1→schedutil, 2→vorpal, 3→reflex, starts Disabled)
+          Unchanged from Stage 10 (afe4ca3), all CI-gated:
+          - Governors: Reflex v0.4.0 default (Kconfig choice), Vorpal v2.2 selectable, schedutil compiled with Stage 5 500us tuning (CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y explicit), KProfiles 6.0.0 (kp_mode 1→schedutil, 2→vorpal, 3→reflex, starts Disabled)
           - Re-Kernel v11.7 built-in (binder/signal/network freeze events over generic netlink, direct-call hooks, binder struct move in binder_internal.h)
           - ramoops: 1MB reserved buffer at 0x60000000 (record/console/pmsg 128K, ecc 16), PSTORE set on, dtb.img delivery with CI decompile + byte-identity gates; Stage 5 fast-charge DT values live via the delivered dtb
           - KSM compiled in, runtime-off (ksm_run = KSM_RUN_STOP; A/B via /sys/kernel/mm/ksm/run); WQ_POWER_EFFICIENT_DEFAULT=y; CONFIG_JUMP_LABEL=y with jump_label deferred work on system_power_efficient_wq
           - NET pack: BBR default (DEFAULT_TCP_CONG="bbr"), fq_codel default qdisc (DEFAULT_NET_SCH="fq_codel", fq also built in), IPSet full (IP_SET_MAX=65534, 16 set types), nftables families + expressions, netfilter core deps explicit, nft_socket.c backported-API port
           - Phoenix BPF-5.10 base + eBPF defconfig + 5.10.239 uname spoof for bpfloader/netbpfload/netd (Android 17 BPF gate recipe); SUSFS v2.3.0 with BPF-exempt sys.c spoof precedence
-          - SukiSU-Ultra @ 645ef986 (KSU 41150, manager com.sukisu.nova), phoenix compat + SUSFS wiring patches, single setresuid path (dispatcher hook only), KPM off
           - Stage 5 packs preserved and CI-gated: RAM (zram lz4 + CRYPTO_ZSTD, VM tuning, BFQ default), Gaming (schedutil 500us big-cluster ramp, GED/FPSGO tuning, thermal +3C capped), fast-charge (driver-enforced 2.5A, 45C JEITA cap, 58C stop intact)
           - No panel/screen driver changes; no O3; no clock/voltage/OPP changes
 
-          ### Phone test (pending — this build is not phone-tested yet)
+          ### Phone test (pending — this build is not phone-tested yet; cumulative test target)
 
           - [ ] Back up the current boot image first (TWRP boot backup or dd); verify zip SHA-256; flash; boots to Android
-          - [ ] Driver up: \`dmesg | grep -i nomount\` shows "NoMount: [INFO] Loaded successfully" with no key-type registration failure
-          - [ ] Root regression: SukiSU Nova manager Working, root grant + su shell, module still active after reboot
-          - [ ] Metamodule: flash NoMount-v2.3.1-release-785.zip in the SukiSU manager → reboot → the manager's NoMount/Folk Mount page reports the driver as available (not "Not available — the kernel version could not be matched"); select NoMount as the mount engine
-          - [ ] Injection invisible in mounts: install a module through NoMount (or re-install an existing one), reboot, confirm the module works (its files effective) while \`cat /proc/mounts\` (and /proc/self/mountinfo) show no mount for it — no overlay/magic-mount entries for the injected paths
-          - [ ] Banking-app exclusion: add a banking app to NoMount's UID exclusion (WebUI), confirm the injected files are invisible to it (app passes its root/module checks) while other apps still see them; remove the exclusion and confirm visibility returns
-          - [ ] File sanity through injected paths: open/read an injected file, write where writable, rename/delete a non-injected file in the same directory, ls the directory (virtual + real entries merged, no duplicates, no missing real files)
-          - [ ] SUSFS Pass 3 spot-checks (Stage 1/3 preserved): sus_path hides a test path from a non-root app, sus kstat/uname/cmdline spoofs still apply, /proc/mounts still hides KSU mounts for umounted apps, SELinux hide intact
-          - [ ] Governor spot-checks (Stage 10 preserved): scaling_governor = reflex at boot (cpu0 + cpu6), kp_mode 1→schedutil / 3→reflex switches cleanly, no freeze
-          - [ ] Re-Kernel/NET/KSM spot-checks: \`dmesg | grep -i rekernel\` clean; \`sysctl net.ipv4.tcp_congestion_control\` = bbr; \`cat /sys/kernel/mm/ksm/run\` = 0; Wi-Fi + mobile data sanity
+          - [ ] Root: FinaSU manager v1.5.0 (me.yuki.fina) stays installed — shows Working 33174 on first launch after boot (not Unsupported); root grant prompt + su shell work; dmesg shows crowning at post-fs-data and NO nr=147 dispatcher line (inline hook by design)
+          - [ ] Modules: existing modules still active after reboot; install/re-install one module and reboot to confirm the module chain works under FinaSU
+          - [ ] SUSFS Pass 3: sus_path hides a test path from a non-root app; sus kstat/uname/cmdline spoofs apply; /proc/mounts hides KSU mounts for umounted apps; SELinux hide intact; kallsyms symbol hiding spot-check
+          - [ ] NET spot-checks: sysctl net.ipv4.tcp_congestion_control = bbr; default qdisc fq_codel; Wi-Fi + mobile data + hotspot sanity
+          - [ ] KSM spot-check: cat /sys/kernel/mm/ksm/run = 0 at boot; optional A/B (echo 1 > run, watch pages_shared growth, echo 0 stops)
+          - [ ] ramoops spot-check: dmesg ramoops probe clean; after one reboot, /sys/fs/pstore shows console-ramoops-0
+          - [ ] Re-Kernel spot-check: dmesg Re-Kernel init clean ("Re-Kernel hooked!", genl family ID, no hook failures); heavy-IPC apps sane
+          - [ ] Governor spot-checks: scaling_governor = reflex at boot (cpu0 + cpu6); scaling_available_governors lists reflex+vorpal; kp_mode 1→schedutil / 2→vorpal / 3→reflex switches cleanly, no freeze
+          - [ ] Charging spot-check: fast charge reaches ~2.5A and tapers at 45C (Stage 5 driver clamps + delivered DT agree)
           - [ ] Banking/attestation apps still pass (root/SUSFS regression check)
-          - [ ] On failure: capture dmesg (full, especially NoMount lines) + whether the metamodule was installed and which mount engine was selected, flash the Stage 10 zip (phoenix-debug-20261210-afe4ca3-s10gov) or restore the boot backup, and report which step failed — driver init, metamodule probe, injection, exclusion, and SUSFS interplay bisect differently
+          - [ ] On failure: capture dmesg + which step failed, flash the Stage 5 fast-charge zip (phoenix-debug-20261209-a9bb2801-s5charge) or restore the boot backup, and report — root, SUSFS, NET, KSM, ramoops, Re-Kernel and governors bisect separately
 
           EOF
           # This fork's Actions token can upload release assets but is
@@ -1219,7 +1107,7 @@ jobs:
           elif gh release create "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" \
               --repo "$GITHUB_REPOSITORY" \
               --prerelease \
-              --title "Phoenix Stage 11 NoMount DEBUG build ${SHORT_SHA} — NOT phone-tested yet" \
+              --title "Phoenix Stage 11 v1 FinaSU DEBUG build ${SHORT_SHA} — NOT phone-tested yet" \
               --notes-file release-notes.md; then
             echo "Created and published debug pre-release: $TAG"
           else
@@ -1234,7 +1122,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: stage11-failure-logs
+          name: stage11v1-failure-logs
           path: |
             build.log
             defconfig.log
