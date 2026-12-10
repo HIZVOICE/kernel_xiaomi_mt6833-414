@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Compile script for Voice-A v4 (Phoenix Stage 17 branding, camellia)
+# Compile script for Voice-A v5 (Phoenix Stage 18 SukiSU variant, camellia)
 
 # Remove out directory
 rm -rf out/arch/arm64/boot
@@ -24,7 +24,7 @@ CURRENT_DIR=$(pwd)
 # Device Configs
 DEVICE="camellia"
 DEFCONFIG="${DEVICE}_defconfig"
-ZIPNAME="VoiceA-v4-${DATE}.zip"
+ZIPNAME="VoiceA-v5-${DATE}.zip"
 
 # Ensure the toolchain is available
 if [ ! -d "$TC_DIR" ]; then
