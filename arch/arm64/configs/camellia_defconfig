@@ -714,3 +714,33 @@ CONFIG_AUTO_KPROFILES_NONE=y
 # (Stage 10: Vorpal depends on it, Reflex is the default).
 CONFIG_NOMOUNT=y
 CONFIG_KEYS=y
+
+# Stage 12 BBG (6.6 S8; vc-teahouse/Baseband-guard @
+# 028ff7fd509e2104596da7cc1ef8e6ce2a0c9082 — the exact source
+# the 6.6 Voice Stage 8 build integrated): Baseband Guard LSM
+# built-in (security/baseband-guard/), registered after selinux
+# in the LSM chain (security/Kconfig LSM default:
+# ...,selinux,baseband_guard,...). BBG denies writes, setattr
+# and destructive ioctls on protected block partitions from
+# processes exec'd out of root SELinux domains (su/magisk/ksu —
+# the anti-format threat model: malicious root scripts wiping
+# baseband/nvram partitions). Allowlisted (writable from root):
+# boot, init_boot, vendor_boot, vendor_kernel_boot, dtbo,
+# userdata, cache, metadata, misc, vbmeta, vbmeta_system,
+# vbmeta_vendor, recovery, zram. Protected: everything else,
+# incl. MT6833 modem (md1img/md1dsp/md1arm7/md3img), nvram,
+# nvcfg, nvdata, protect1/2, seccfg, lk/lk2, tee/gz, spmfw,
+# sspm/dpm/mcupm, cam_vpu, audio_dsp, pi_img, mcf_ota, super.
+# BBG_BLOCK_BOOT/BBG_BLOCK_RECOVERY stay OFF (6.6 parity) so
+# flashing boot/recovery from Android root keeps working;
+# recovery/fastboot flashing runs a different kernel/bootloader
+# and is unaffected either way. Phoenix's LSM framework is the
+# 5.1+ hlist/DEFINE_LSM form (BPF-5.10 backport), so BBG takes
+# its modern DEFINE_LSM + blob-sizes path with no SELinux
+# patch; it registers no setprocattr hook, so FinaSU crowning
+# (selinux_setprocattr hlist layer) and SUSFS SELinux hide are
+# untouched. CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y above stays
+# explicit (Stage 10).
+CONFIG_BBG=y
+# CONFIG_BBG_BLOCK_BOOT is not set
+# CONFIG_BBG_BLOCK_RECOVERY is not set
