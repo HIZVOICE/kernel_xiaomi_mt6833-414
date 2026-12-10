@@ -1,0 +1,47 @@
+# Phoenix kernel/sys.c SUSFS inline setresuid hook (Stage 2 r4)
+#
+# FinaSU registers its setresuid dispatcher hook only
+# #ifndef CONFIG_KSU_SUSFS, expecting the SUSFS kernel patch to call
+# ksu_handle_setresuid() from __sys_setresuid. The camellia SUSFS
+# v2.3.0 patch has no such call site (r2 bug: manager never received
+# its driver fd). r3 registered the dispatcher hook instead, but the
+# dispatcher bridge calls the handler post-syscall with
+# (old_uid, new_uid, new_uid) while the SUSFS branch expects inline
+# semantics (ruid = target uid, old uid derived from current_uid()):
+# on r3 every zygote specialization reached the handler with
+# new_uid = 0, fell through to the NO_SU mark, and never installed
+# the manager fd (phone-confirmed regression).
+#
+# r4 adds the upstream-designed inline call site, matching simonpunk
+# SUSFS v2.3.0 (GKI 50-patch, commits 5727f79e3a71 / fb16b41a6518):
+# file-local extern gated CONFIG_KSU_SUSFS, call at the top of
+# setresuid after the declarations and before make_kuid (pre-commit,
+# pre-validation, current still carries the spawner's creds), raw
+# (ruid, euid, suid) arguments, return value cast to (void). The
+# dispatcher hook stays unregistered under CONFIG_KSU_SUSFS, so the
+# handler runs exactly once. 4.14 form: SYSCALL_DEFINE3(setresuid)
+# carries the body directly (no __sys_setresuid split).
+diff --git a/kernel/sys.c b/kernel/sys.c
+--- a/kernel/sys.c
++++ b/kernel/sys.c
+@@ -598,6 +598,9 @@
+  * This function implements a generic ability to update ruid, euid,
+  * and suid.  This allows you to implement the 4.4 compatible seteuid().
+  */
++#ifdef CONFIG_KSU_SUSFS
++extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);
++#endif
+ SYSCALL_DEFINE3(setresuid, uid_t, ruid, uid_t, euid, uid_t, suid)
+ {
+ 	struct user_namespace *ns = current_user_ns();
+@@ -605,6 +608,10 @@
+ 	struct cred *new;
+ 	int retval;
+ 	kuid_t kruid, keuid, ksuid;
++
++#ifdef CONFIG_KSU_SUSFS
++	(void)ksu_handle_setresuid(ruid, euid, suid);
++#endif
+ 
+ 	kruid = make_kuid(ns, ruid);
+ 	keuid = make_kuid(ns, euid);
