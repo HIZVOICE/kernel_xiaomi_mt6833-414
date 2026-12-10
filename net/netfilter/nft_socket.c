@@ -3,8 +3,12 @@
 #include <linux/netfilter/nf_tables.h>
 #include <net/netfilter/nf_tables.h>
 #include <net/netfilter/nf_tables_core.h>
-#include <net/netfilter/nf_socket.h>
+#include <net/sock.h>
 #include <net/inet_sock.h>
+#include <net/inet_timewait_sock.h>
+#include <net/request_sock.h>
+#include <net/tcp_states.h>
+#include <net/netfilter/nf_socket.h>
 
 struct nft_socket {
 	enum nft_socket_keys		key:8;
@@ -71,7 +75,7 @@ static int nft_socket_init(const struct nft_ctx *ctx,
 	if (!tb[NFTA_SOCKET_DREG] || !tb[NFTA_SOCKET_KEY])
 		return -EINVAL;
 
-	switch(ctx->family) {
+	switch (ctx->afi->family) {
 	case NFPROTO_IPV4:
 #if IS_ENABLED(CONFIG_NF_SOCKET_IPV6)
 	case NFPROTO_IPV6:
@@ -91,9 +95,8 @@ static int nft_socket_init(const struct nft_ctx *ctx,
 		return -EOPNOTSUPP;
 	}
 
-	priv->dreg = nft_parse_register(tb[NFTA_SOCKET_DREG]);
-	return nft_validate_register_store(ctx, priv->dreg, NULL,
-					   NFT_DATA_VALUE, len);
+	return nft_parse_register_store(ctx, tb[NFTA_SOCKET_DREG],
+					&priv->dreg, NULL, NFT_DATA_VALUE, len);
 }
 
 static int nft_socket_dump(struct sk_buff *skb,
