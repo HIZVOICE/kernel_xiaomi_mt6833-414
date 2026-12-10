@@ -1,0 +1,1543 @@
+# Phoenix Stage 13 — BTF (DEBUG_INFO_BTF), DEBUG build (camellia)
+#
+# Stage 13 of the phoenix Stages 3-17 pipeline (FinaSU-based per
+# Hizvoice's 2026-12-10 redirect): kernel BTF type info on the
+# Stage 12 head (aabe395, release
+# phoenix-debug-20261210-aabe395-s12bbg). BTF is the type-info
+# format CO-RE eBPF programs relocate against and BPF tooling
+# (bpftool, libbpf loaders) probes for; it is what makes the
+# phoenix BPF-5.10 base robust for the Android 17 line. The
+# 6.6 Voice Stage 1 build had BTF on and phone-passed with it.
+#
+# Phoenix BTF plumbing (verified by direct reads at aabe395):
+# the BPF-5.10 backport brought the runtime (kernel/bpf/btf.c,
+# sysfs_btf.c exposing /sys/kernel/btf/vmlinux, the
+# DEBUG_INFO_BTF Kconfig in lib/Kconfig.debug, the
+# .BTF/.BTF_ids sections in include/asm-generic/vmlinux.lds.h,
+# BTF_ID users in kernel/bpf/btf.c and bpf_lsm.c) but left the
+# build side half-wired: scripts/link-vmlinux.sh defines
+# gen_btf() (pahole -J, minimum pahole v1.13) yet never calls
+# it and never assigns btf_vmlinux_bin_o, and the
+# tools/bpf/resolve_btfids host tool the BTFIDS link step runs
+# does not exist in this tree (its tools/lib/bpf predates the
+# libbpf BTF APIs the upstream tool needs). Enabling
+# DEBUG_INFO_BTF alone would therefore produce no .BTF and
+# then fail the link on the missing resolver. This stage
+# completes the wiring:
+#   - link-vmlinux.sh: gen_btf .tmp_vmlinux.btf is invoked
+#     before the kallsyms passes (upstream 5.10 placement) and
+#     btf_vmlinux_bin_o is linked into the final vmlinux;
+#     set -e makes a missing/too-old pahole a hard failure.
+#   - tools/bpf/resolve_btfids/resolve_btfids.py (new): a
+#     stdlib-only Python reimplementation of the upstream
+#     resolver semantics for this tree's BTF format (kinds up
+#     to BTF_KIND_DATASEC): fills every __BTF_ID__ slot from
+#     the .BTF type map, sorts BTF_SET lists and writes their
+#     counts, hard-fails on any unresolved name. The IDs are
+#     load-bearing: btf_parse_vmlinux() resolves
+#     bpf_ctx_convert_btf_id[0] via btf_type_by_id(), and
+#     btf_id_set_contains() binary-searches BTF_SETs. The top
+#     Makefile's RESOLVE_BTFIDS now points at this script; CI
+#     re-verifies the linked vmlinux with its --check mode.
+#     (Synthetic-ELF unit-tested at prep: resolve, set sort +
+#     count, --check pass, corrupt-slot --check failure.)
+#   - camellia_defconfig: DEBUG_KERNEL + DEBUG_INFO +
+#     DEBUG_INFO_DWARF4 + DEBUG_INFO_BTF =y, REDUCED/SPLIT
+#     explicitly off. DWARF4 is pinned because ZyC Clang 22
+#     defaults to DWARF5, which the CI pahole cannot reliably
+#     consume; DEBUG_INFO_BTF_MODULES does not exist in this
+#     tree (no Makefile.modfinal BTF path), so vmlinux BTF is
+#     the deliverable and loadable-module BTF is out of scope.
+#
+# pahole provisioning: ubuntu-22.04's dwarves package ships
+# pahole 1.22. The workflow installs it and gates the version
+# to 1.16..1.23 (tree minimum is 1.13; >= 1.24 may emit
+# BTF_KIND_FLOAT, which this tree's BTF parser rejects since
+# BTF_KIND_MAX is DATASEC). DWARF itself is not shipped:
+# Image.gz carries only the alloc .BTF section (a few MB);
+# CI gates .BTF presence/size, BTF type count, resolved IDs,
+# pahole struct dumps and Image.gz/zip size sanity.
+#
+# DTB delivery (Stage 8 mechanism, kept): the zip carries the
+# built mt6833.dtb as dtb.img; the dts is unchanged, so
+# dtb.img matches Stage 12's in content and the Stage 12 zip
+# is a clean fallback (kernel + dtb revert together).
+#
+# What the Stage 13 commit changes on flyme (vs aabe395):
+#   - arch/arm64/configs/camellia_defconfig: Stage 13 block
+#     (DEBUG_KERNEL/DEBUG_INFO/DEBUG_INFO_DWARF4/
+#     DEBUG_INFO_BTF =y; REDUCED/SPLIT not set).
+#   - scripts/link-vmlinux.sh: invoke gen_btf and link
+#     .btf.vmlinux.bin.o (was defined-but-dead).
+#   - tools/bpf/resolve_btfids/resolve_btfids.py (new) +
+#     Makefile RESOLVE_BTFIDS pointing at it.
+#   - this workflow (phoenix-stage13.yml), based on
+#     phoenix-stage12.yml with every Stage 1/2r4/5/6/7/8/9/
+#     10/11v2/12 preservation gate kept (incl. dtb.img delivery
+#     and CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y explicit) plus BTF
+#     gates: pahole provisioning + version gate, pre-build
+#     (defconfig symbols, Kconfig/link/Makefile wiring proofs,
+#     resolver compiles), fail-fast resolved-.config (BTF set
+#     =y, REDUCED/SPLIT/COMPILE_TEST off, no DEBUG_OBJECTS/
+#     KASAN side effects from DEBUG_KERNEL), post-build
+#     (built .config, BTF/BTFIDS link lines, readelf .BTF +
+#     .BTF_ids sections, resolver --check on the real
+#     vmlinux, BTF type-count sanity, pahole struct dumps,
+#     Image.gz/zip size sanity).
+#     phoenix-stage12.yml stays in tree for bisection.
+#   - NO panel/screen driver changes, SUSFS v2.3.0 unchanged,
+#     FinaSU pin fbf8e003 (33174) unchanged, no -O3.
+#
+# Standing rule (2026-12-09): every kernel build is hosted as
+# a DEBUG build with its full list of changes. Step 11
+# publishes a GitHub pre-release (tag
+# phoenix-debug-YYYYMMDD-<shortsha7>-s13btf) with the zip,
+# its SHA-256, the full change list and a "not yet
+# phone-tested" status. On this fork the Actions token cannot
+# create releases (403), so the release is pre-created via the
+# PAT helper and step 11 uploads to it (create is tried as a
+# fallback).
+#
+# Trigger: manual only (workflow_dispatch).
+
+name: "Phoenix Stage 13 DEBUG build (BTF + BBG Baseband Guard LSM + NoMount + FinaSU + Governors + Re-Kernel + ramoops + KSM/WQ + NET + SUSFS, camellia)"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  FINASU_SHA: fbf8e003d902c43213d435632a22e4fb1a219aeb
+  FINASU_COMMITS: "3174"
+  KSU_VERSION: "33174"
+  KSU_EXPECTED_SIZE2: "0x02cc"
+  KSU_EXPECTED_HASH2: "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"
+  KSU_SECOND_SIGNATURE_RELEASE: "1"
+  CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250928-release/Clang-22.0.0git-20250928.tar.gz
+  AK3_SHA: 880c56adb54d6c46062a2fe4242a81a8f0da4d05
+  BBG_SHA: 028ff7fd509e2104596da7cc1ef8e6ce2a0c9082
+  ZIP_NAME: AnyKernel3-camellia-PhoenixStage13.zip
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: 1. Install build dependencies
+        run: |
+          set -eo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev libncurses-dev \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            python3 git curl zip unzip cpio rsync dwarves
+          nproc
+          df -h .
+          # Stage 13: pahole (dwarves) generates the .BTF section
+          # from DWARF during the vmlinux link. Gate the version:
+          # the tree requires >= v1.13 (scripts/link-vmlinux.sh
+          # gen_btf), this stage requires 1.16..1.23 -- >= 1.24
+          # may emit BTF_KIND_FLOAT, which this tree's BTF parser
+          # rejects (BTF_KIND_MAX = DATASEC). ubuntu-22.04 ships
+          # pahole 1.22.
+          pahole --version
+          PAHOLE_VER="$(pahole --version | sed -E 's/.*v([0-9]+)\.([0-9]+).*/\1\2/')"
+          [ -n "$PAHOLE_VER" ] || { echo "ERROR: could not parse pahole version"; exit 1; }
+          [ "$PAHOLE_VER" -ge 116 ] || { echo "ERROR: pahole $(pahole --version) too old (need >= v1.16 for reliable DWARF4 BTF encoding)"; exit 1; }
+          [ "$PAHOLE_VER" -le 123 ] || { echo "ERROR: pahole $(pahole --version) too new for this tree (BTF_KIND_FLOAT risk; need <= v1.23)"; exit 1; }
+          echo "Stage 13 pahole gate OK ($(pahole --version), within 1.16..1.23)"
+
+      - name: 2. Download ZyC Clang 22 (Stage 0-proven toolchain)
+        run: |
+          set -eo pipefail
+          mkdir -p "$HOME/toolchains/ZyC-clang-22.0.0"
+          curl -fsSL "$CLANG_URL" -o /tmp/zyc-clang.tar.gz
+          tar -xzf /tmp/zyc-clang.tar.gz -C "$HOME/toolchains/ZyC-clang-22.0.0"
+          "$HOME/toolchains/ZyC-clang-22.0.0/bin/clang" --version | head -2
+          "$HOME/toolchains/ZyC-clang-22.0.0/bin/clang" --version | grep -q 'clang version 22' || { echo "ERROR: ZyC clang is not version 22"; exit 1; }
+          test -x "$HOME/toolchains/ZyC-clang-22.0.0/bin/ld.lld"
+
+      - name: 3. Clone kernel @ triggering commit
+        run: |
+          set -eo pipefail
+          for attempt in 1 2 3; do
+            rm -rf kernel
+            git init -q kernel
+            git -C kernel remote add origin https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414.git
+            if git -C kernel fetch --depth 1 origin "$GITHUB_SHA"; then
+              break
+            fi
+            echo "fetch attempt $attempt failed, retrying..."
+            sleep 10
+          done
+          git -C kernel rev-parse --verify -q FETCH_HEAD >/dev/null || { echo "ERROR: fetch of $GITHUB_SHA failed after 3 attempts"; exit 1; }
+          git -C kernel checkout -q FETCH_HEAD
+          HEAD_SHA="$(git -C kernel rev-parse HEAD)"
+          echo "kernel HEAD: $HEAD_SHA"
+          [ "$HEAD_SHA" = "$GITHUB_SHA" ] || { echo "ERROR: kernel HEAD is not the triggering commit $GITHUB_SHA"; exit 1; }
+
+      - name: 4. VERIFY (pre-build) — phoenix recipe + Stage 1+2r4+5+6+7+8+9+10+11v2+12+13 tree present (Stage 13 BTF)
+        run: |
+          set -eo pipefail
+          # Phoenix BPF 5.10 feature level (Stage 0 gates, unchanged).
+          for sym in BPF_MAP_TYPE_RINGBUF BPF_PROG_TYPE_STRUCT_OPS BPF_PROG_TYPE_TRACING BPF_PROG_TYPE_EXT; do
+            grep -q "$sym" kernel/include/uapi/linux/bpf.h || { echo "ERROR: $sym missing from bpf.h (not the phoenix BPF level)"; exit 1; }
+          done
+          grep -q '5.10.239' kernel/kernel/sys.c || { echo "ERROR: 5.10.239 spoof missing from kernel/sys.c"; exit 1; }
+          grep -q 'bpfloader' kernel/kernel/sys.c || { echo "ERROR: bpfloader missing from kernel/sys.c spoof"; exit 1; }
+          for sym in BPF BPF_SYSCALL CGROUP_BPF BPF_JIT BPF_EVENTS \
+                     NET_CLS_BPF NET_ACT_BPF LWTUNNEL_BPF NETFILTER_XT_MATCH_BPF \
+                     INET_DIAG INET_TCP_DIAG INET_UDP_DIAG SOCK_CGROUP_DATA; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          grep -q '^CONFIG_TOUCHSCREEN_FTS=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_TOUCHSCREEN_FTS off (Tianma panel driver will not link)"; exit 1; }
+          test -f kernel/drivers/input/touchscreen/mediatek/FT8722/include/firmware/fw_sample.i || { echo "ERROR: fw_sample.i missing (FTS driver will not compile)"; exit 1; }
+          grep -q '^CONFIG_TOUCHSCREEN_NT36672C=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: NT36672C panel driver missing"; exit 1; }
+          echo "phoenix recipe OK (BPF level, 5.10.239 spoof, eBPF defconfig, FTS8722)"
+          # Stage 1 (SUSFS kernel patch applied as files).
+          test -f kernel/fs/susfs.c || { echo "ERROR: fs/susfs.c missing (Stage 1 not in tree)"; exit 1; }
+          test -f kernel/include/linux/susfs.h || { echo "ERROR: include/linux/susfs.h missing"; exit 1; }
+          test -f kernel/include/linux/susfs_def.h || { echo "ERROR: include/linux/susfs_def.h missing"; exit 1; }
+          grep -q 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' kernel/fs/Makefile || { echo "ERROR: susfs.o wiring missing from fs/Makefile"; exit 1; }
+          # sys.c precedence (applied choice): SUSFS spoof present AND
+          # BPF daemons exempt, so bpfloader/netd keep 5.10.239.
+          grep -q 'susfs_spoof_uname' kernel/kernel/sys.c || { echo "ERROR: SUSFS uname spoof missing from kernel/sys.c"; exit 1; }
+          grep -q 'uprobestats' kernel/kernel/sys.c || { echo "ERROR: BPF-daemon exemption missing from kernel/sys.c"; exit 1; }
+          echo "Stage 1 OK (SUSFS files present, sys.c BPF-exempt spoof in place)"
+          # FinaSU restore wiring (Stage 11 v1; driver clone itself
+          # is step 5). Reverses Stage 3's driver swap only: FinaSU
+          # 33174 + SUSFS v2.3.0 with the r4 inline setresuid call.
+          grep -q 'obj-$(CONFIG_KSU) += kernelsu/' kernel/drivers/Makefile || { echo "ERROR: kernelsu wiring missing from drivers/Makefile"; exit 1; }
+          grep -q 'source "drivers/kernelsu/Kconfig"' kernel/drivers/Kconfig || { echo "ERROR: kernelsu Kconfig source missing from drivers/Kconfig"; exit 1; }
+          grep -q 'ksu_handle_sys_reboot' kernel/kernel/reboot.c || { echo "ERROR: SUSFS reboot dispatch missing from kernel/reboot.c"; exit 1; }
+          grep -q 'CONFIG_KSU_SUSFS' kernel/kernel/reboot.c || { echo "ERROR: reboot dispatch not gated by CONFIG_KSU_SUSFS"; exit 1; }
+          for sym in EXT4_FS OVERLAY_FS KSU KSU_HOOK_TRACEPOINT KSU_SUSFS; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig (FinaSU wiring)"; exit 1; }
+          done
+          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KSU_MANUAL_HOOK present (tracepoint backend must stay)"; exit 1; }
+          ! grep -q '^CONFIG_KPM=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KPM is on (must stay off)"; exit 1; }
+          test -f kernel/finasu-compat-4.14.patch || { echo "ERROR: finasu-compat-4.14.patch missing at repo root (restore must bring it back)"; exit 1; }
+          test -f kernel/susfs-setresuid-inline-phoenix.patch || { echo "ERROR: susfs-setresuid-inline-phoenix.patch missing at repo root"; exit 1; }
+          test ! -f kernel/sukisu-compat-4.14-phoenix.patch || { echo "ERROR: sukisu-compat-4.14-phoenix.patch still at repo root (restore deletes it; Stage 18 re-adds)"; exit 1; }
+          test ! -f kernel/susfs-sukisu-main.patch || { echo "ERROR: susfs-sukisu-main.patch still at repo root (restore deletes it)"; exit 1; }
+          echo "FinaSU restore wiring OK (drivers, reboot dispatch, defconfig tracepoint, FinaSU patches present, SukiSU patches gone)"
+          # r4 inline setresuid gate: FinaSU registers its dispatcher
+          # hook only #ifndef CONFIG_KSU_SUSFS, so the inline call in
+          # kernel/sys.c is the single handler entry (phone-proven r4).
+          grep -q 'extern int ksu_handle_setresuid(uid_t ruid, uid_t euid, uid_t suid);' kernel/kernel/sys.c || { echo "ERROR: r4 inline setresuid extern missing from kernel/sys.c"; exit 1; }
+          grep -q '(void)ksu_handle_setresuid(ruid, euid, suid);' kernel/kernel/sys.c || { echo "ERROR: r4 inline setresuid call missing from kernel/sys.c"; exit 1; }
+          [ "$(grep -c '(void)ksu_handle_setresuid(ruid, euid, suid);' kernel/kernel/sys.c)" = "1" ] || { echo "ERROR: inline setresuid call count != 1 in kernel/sys.c"; exit 1; }
+          grep -q '5.10.239' kernel/kernel/sys.c || { echo "ERROR: 5.10.239 spoof missing after restore"; exit 1; }
+          grep -q 'susfs_spoof_uname' kernel/kernel/sys.c || { echo "ERROR: SUSFS uname spoof missing after restore"; exit 1; }
+          echo "r4 inline setresuid OK (single inline call site, 5.10.239 + SUSFS spoof preserved)"
+          # Stage 11 NoMount gates (source pin, wiring, defconfig,
+          # 4.14 compat invariants, SUSFS non-interference).
+          # Source: ZQZCC/NoMount my @ 255d004 (v2.3.1), the exact
+          # source the 6.6 Stage 7+NoMount build integrated.
+          for f in fs/nomount/Kconfig fs/nomount/Makefile fs/nomount/nomount.c fs/nomount/nomount.h; do
+            test -f "kernel/$f" || { echo "ERROR: $f missing"; exit 1; }
+          done
+          grep -q '255d004eed8fe32fcd74d99be45a05ea663cf238' kernel/fs/nomount/nomount.c || { echo "ERROR: NoMount pin 255d004 missing from nomount.c"; exit 1; }
+          grep -q '255d004eed8fe32fcd74d99be45a05ea663cf238' kernel/fs/nomount/nomount.h || { echo "ERROR: NoMount pin 255d004 missing from nomount.h"; exit 1; }
+          grep -q '255d004eed8fe32fcd74d99be45a05ea663cf238' kernel/fs/nomount/Kconfig || { echo "ERROR: NoMount pin 255d004 missing from fs/nomount/Kconfig"; exit 1; }
+          grep -q '#define NOMOUNT_BASE_VERSION "23"' kernel/fs/nomount/nomount.h || { echo "ERROR: NOMOUNT_BASE_VERSION is not 23 (v2.3.1)"; exit 1; }
+          grep -q 'MODULE_AUTHOR("maxsteeel")' kernel/fs/nomount/nomount.c || { echo "ERROR: NoMount author marker missing"; exit 1; }
+          grep -q 'MODULE_DESCRIPTION("NoMount Path Redirection VFS Subsystem")' kernel/fs/nomount/nomount.c || { echo "ERROR: NoMount module description missing"; exit 1; }
+          # Keyring control interface (metamodule probe/control path).
+          grep -q '.name = "nomount"' kernel/fs/nomount/nomount.c || { echo "ERROR: nomount key type name missing"; exit 1; }
+          grep -q 'register_key_type(&nm_key_type)' kernel/fs/nomount/nomount.c || { echo "ERROR: register_key_type missing (driver would never come up)"; exit 1; }
+          grep -q 'fs_initcall(nomount_init)' kernel/fs/nomount/nomount.c || { echo "ERROR: fs_initcall(nomount_init) missing"; exit 1; }
+          grep -q 'static int nm_key_preparse(struct key_preparsed_payload \*prep)' kernel/fs/nomount/nomount.c || { echo "ERROR: nm_key_preparse missing"; exit 1; }
+          grep -q 'if (!capable(CAP_SYS_ADMIN)) return -EPERM;' kernel/fs/nomount/nomount.c || { echo "ERROR: CAP_SYS_ADMIN gate missing from key preparse (control interface must stay root-only)"; exit 1; }
+          grep -q 'NM_CMD_GET_VERSION' kernel/fs/nomount/nomount.c || { echo "ERROR: GET_VERSION command missing (metamodule lkmloader probe needs it)"; exit 1; }
+          # VFS redirection design: runtime ops hijacking, virtual
+          # inodes, no mounts created.
+          grep -q 'ops->fake_iop.lookup = nm_hijacked_lookup' kernel/fs/nomount/nomount.c || { echo "ERROR: lookup hijack wiring missing"; exit 1; }
+          grep -q 'ops->fake_fop.iterate_shared = nm_hijacked_iterate_dir' kernel/fs/nomount/nomount.c || { echo "ERROR: iterate_shared hijack wiring missing"; exit 1; }
+          grep -q 'nm_sop->fake_sop.put_super = nm_hijacked_put_super' kernel/fs/nomount/nomount.c || { echo "ERROR: put_super hijack wiring missing"; exit 1; }
+          grep -q 'iget5_locked(dir->i_sb' kernel/fs/nomount/nomount.c || { echo "ERROR: iget5_locked virtual-inode creation missing"; exit 1; }
+          grep -q 'd_splice_alias(inode, dentry)' kernel/fs/nomount/nomount.c || { echo "ERROR: d_splice_alias materialization missing"; exit 1; }
+          grep -q '.d_revalidate = nm_d_revalidate' kernel/fs/nomount/nomount.c || { echo "ERROR: d_revalidate wiring missing"; exit 1; }
+          grep -q 'nm_is_uid_blocked' kernel/fs/nomount/nomount.c || { echo "ERROR: per-UID exclusion (nm_is_uid_blocked) missing"; exit 1; }
+          ! grep -q 'kern_mount\|vfs_kern_mount\|do_mount' kernel/fs/nomount/nomount.c || { echo "ERROR: NoMount source references mount creation (design must stay mount-free)"; exit 1; }
+          # SUSFS/FinaSU non-interference: Stage 11 v2 must not patch the
+          # SUSFS hook sites, and the SUSFS hooks must still exist.
+          # (FinaSU per-app umount runs through the r4 inline setresuid
+          # call in kernel/sys.c and operates on mount namespaces;
+          # NoMount creates no mounts, so it is a no-op for NoMount
+          # paths — gated by the mount-free + hook-site asserts below.)
+          #
+          # SUSFS hook sites, and the SUSFS hooks must still exist.
+          ! grep -qi 'nomount' kernel/fs/namei.c || { echo "ERROR: nomount code found in fs/namei.c (Stage 11 v2 must not patch SUSFS lookup hook sites)"; exit 1; }
+          ! grep -qi 'nomount' kernel/fs/namespace.c || { echo "ERROR: nomount code found in fs/namespace.c (Stage 11 v2 must not patch SUSFS mount hook sites)"; exit 1; }
+          grep -q 'susfs_is_inode_sus_path' kernel/fs/namei.c || { echo "ERROR: SUSFS sus_path lookup hooks missing from fs/namei.c"; exit 1; }
+          grep -q 'susfs_show_mountinfo' kernel/fs/proc_namespace.c || { echo "ERROR: SUSFS mountinfo filtering missing from fs/proc_namespace.c"; exit 1; }
+          test -f kernel/fs/susfs.c || { echo "ERROR: fs/susfs.c missing"; exit 1; }
+          grep -q '^CONFIG_KSU_SUSFS=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KSU_SUSFS off in defconfig (SUSFS must stay on)"; exit 1; }
+          # Kconfig + Makefile wiring (upstream Method 3 placement).
+          grep -q 'config NOMOUNT' kernel/fs/nomount/Kconfig || { echo "ERROR: config NOMOUNT missing"; exit 1; }
+          grep -q 'select KEYS' kernel/fs/nomount/Kconfig || { echo "ERROR: NOMOUNT does not select KEYS (keyring interface needs it)"; exit 1; }
+          grep -q 'source "fs/nomount/Kconfig"' kernel/fs/Kconfig || { echo "ERROR: fs/nomount/Kconfig source missing from fs/Kconfig"; exit 1; }
+          grep -q 'obj-$(CONFIG_NOMOUNT)' kernel/fs/Makefile || { echo "ERROR: nomount obj wiring missing from fs/Makefile"; exit 1; }
+          grep -q 'obj-$(CONFIG_NOMOUNT) += nomount.o' kernel/fs/nomount/Makefile || { echo "ERROR: nomount.o wiring missing from fs/nomount/Makefile"; exit 1; }
+          grep -q 'NM_HAS_XATTR__GET' kernel/fs/nomount/Makefile || { echo "ERROR: xattr __get probe missing from fs/nomount/Makefile"; exit 1; }
+          ! grep -qE 'ccflags.*-O3' kernel/fs/nomount/Makefile || { echo "ERROR: O3 flag present in fs/nomount/Makefile (no O3 on camellia)"; exit 1; }
+          # 4.14 compat invariants on this tree (direct header proofs).
+          grep -q 'vfs_getattr_nosec(&info->r_path, stat, request_mask, query_flags)' kernel/fs/nomount/nomount.c || { echo "ERROR: 4.11+ getattr path missing from nomount.c"; exit 1; }
+          grep -q 'int (\*getattr) (const struct path \*, struct kstat \*, u32, unsigned int)' kernel/include/linux/fs.h || { echo "ERROR: 4.11+ getattr signature missing from fs.h"; exit 1; }
+          grep -q 'DCACHE_OP_WEAK_REVALIDATE' kernel/include/linux/dcache.h || { echo "ERROR: DCACHE_OP_WEAK_REVALIDATE missing from dcache.h"; exit 1; }
+          grep -q 'DCACHE_OP_REAL' kernel/include/linux/dcache.h || { echo "ERROR: DCACHE_OP_REAL missing from dcache.h"; exit 1; }
+          grep -q 'iterate_shared' kernel/include/linux/fs.h || { echo "ERROR: iterate_shared missing from fs.h"; exit 1; }
+          grep -q 'lookup_one_len_unlocked' kernel/include/linux/namei.h || { echo "ERROR: lookup_one_len_unlocked missing from namei.h"; exit 1; }
+          grep -qE '\(\*__get\)' kernel/include/linux/xattr.h || { echo "ERROR: xattr __get member missing from xattr.h (NM_HAS_XATTR__GET probe would flip)"; exit 1; }
+          grep -q 'int (\*preparse)(struct key_preparsed_payload \*prep)' kernel/include/linux/key-type.h || { echo "ERROR: key preparse signature missing from key-type.h"; exit 1; }
+          grep -q 'int get_user_pages_fast(unsigned long start, int nr_pages, int write,' kernel/include/linux/mm.h || { echo "ERROR: 4.14 get_user_pages_fast write-bool signature missing from mm.h"; exit 1; }
+          grep -qE '#define FOLL_WRITE[[:space:]]+0x01' kernel/include/linux/mm.h || { echo "ERROR: FOLL_WRITE != 0x01 in mm.h (nomount GUP call would change meaning)"; exit 1; }
+          grep -q 'Phoenix 4.14: get_user_pages_fast' kernel/fs/nomount/nomount.c || { echo "ERROR: Phoenix GUP adaptation comment missing from nomount.c"; exit 1; }
+          # Defconfig: NoMount + KEYS on, Stage 10 governor set intact.
+          for sym in NOMOUNT KEYS CPU_FREQ_GOV_SCHEDUTIL CPU_FREQ_DEFAULT_GOV_REFLEX; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage11v2 CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          ! grep -q '^CONFIG_NOMOUNT=m$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_NOMOUNT=m in defconfig (must be built-in)"; exit 1; }
+          echo "Stage 11 v2 NoMount source/wiring gates OK (ZQZCC/NoMount 255d004 v2.3.1, keyring control + CAP_SYS_ADMIN gate, runtime ops hijacking mount-free, SUSFS hook sites untouched, 4.14 compat invariants, NOMOUNT/KEYS/SCHEDUTIL/REFLEX defconfig)"
+          # Stage 12 BBG gates (source pin, allowlist/deny design,
+          # LSM hook set, phoenix LSM-framework proofs, wiring,
+          # LSM string, defconfig, FinaSU non-interference).
+          # Source: vc-teahouse/Baseband-guard @ 028ff7f, the exact
+          # source the 6.6 Voice Stage 8 build integrated.
+          for f in security/baseband-guard/Kconfig security/baseband-guard/Makefile security/baseband-guard/baseband_guard.c security/baseband-guard/baseband_guard.h security/baseband-guard/blkdev_helper.c security/baseband-guard/blkdev_helper.h security/baseband-guard/kernel_compat.h security/baseband-guard/tracing/Makefile security/baseband-guard/tracing/kernel_compat.h security/baseband-guard/tracing/tracing.c security/baseband-guard/tracing/tracing.h; do
+            test -f "kernel/$f" || { echo "ERROR: $f missing"; exit 1; }
+          done
+          for f in security/baseband-guard/baseband_guard.c security/baseband-guard/Makefile security/baseband-guard/Kconfig security/baseband-guard/tracing/tracing.c security/baseband-guard/blkdev_helper.c; do
+            grep -q '028ff7fd509e2104596da7cc1ef8e6ce2a0c9082' "kernel/$f" || { echo "ERROR: BBG pin 028ff7f missing from $f"; exit 1; }
+          done
+          # Kconfig: BBG on, BLOCK_BOOT/RECOVERY default off (6.6 parity).
+          grep -q 'config BBG' kernel/security/baseband-guard/Kconfig || { echo "ERROR: config BBG missing"; exit 1; }
+          grep -q 'config BBG_BLOCK_BOOT' kernel/security/baseband-guard/Kconfig || { echo "ERROR: BBG_BLOCK_BOOT missing"; exit 1; }
+          grep -q 'config BBG_BLOCK_RECOVERY' kernel/security/baseband-guard/Kconfig || { echo "ERROR: BBG_BLOCK_RECOVERY missing"; exit 1; }
+          [ "$(grep -c 'default n' kernel/security/baseband-guard/Kconfig)" = "2" ] || { echo "ERROR: BBG_BLOCK_BOOT/RECOVERY defaults are not both n"; exit 1; }
+          # Allowlist design: boot/recovery writable from root while
+          # BLOCK_* are off; everything else protected.
+          grep -q '#define BB_ENFORCING 1' kernel/security/baseband-guard/baseband_guard.h || { echo "ERROR: BB_ENFORCING is not 1 (BBG would be permissive)"; exit 1; }
+          grep -q '#ifndef CONFIG_BBG_BLOCK_BOOT' kernel/security/baseband-guard/baseband_guard.h || { echo "ERROR: boot allowlist not gated on BLOCK_BOOT"; exit 1; }
+          grep -q '"boot", "init_boot"' kernel/security/baseband-guard/baseband_guard.h || { echo "ERROR: boot/init_boot missing from allowlist"; exit 1; }
+          grep -q '"vendor_boot", "vendor_kernel_boot"' kernel/security/baseband-guard/baseband_guard.h || { echo "ERROR: vendor_boot missing from allowlist"; exit 1; }
+          grep -q '"dtbo"' kernel/security/baseband-guard/baseband_guard.h || { echo "ERROR: dtbo missing from allowlist"; exit 1; }
+          grep -q '"userdata", "cache", "metadata", "misc"' kernel/security/baseband-guard/baseband_guard.h || { echo "ERROR: userdata/cache/metadata/misc missing from allowlist"; exit 1; }
+          grep -q '"vbmeta", "vbmeta_system", "vbmeta_vendor"' kernel/security/baseband-guard/baseband_guard.h || { echo "ERROR: vbmeta set missing from allowlist"; exit 1; }
+          grep -q '#ifndef CONFIG_BBG_BLOCK_RECOVERY' kernel/security/baseband-guard/baseband_guard.h || { echo "ERROR: recovery allowlist not gated on BLOCK_RECOVERY"; exit 1; }
+          grep -q '"recovery"' kernel/security/baseband-guard/baseband_guard.h || { echo "ERROR: recovery missing from allowlist"; exit 1; }
+          grep -q 'BB_BYNAME_DIR "/dev/block/by-name"' kernel/security/baseband-guard/baseband_guard.h || { echo "ERROR: by-name dir define missing"; exit 1; }
+          # Deny paths: write/setattr/destructive-ioctl on block devs.
+          grep -q 'write to protected partition' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: write-deny path missing"; exit 1; }
+          grep -q 'setattr on protected partition' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: setattr-deny path missing"; exit 1; }
+          grep -q 'destructive ioctl on protected partition' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: ioctl-deny path missing"; exit 1; }
+          grep -q 'return -EPERM;' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: deny does not return -EPERM"; exit 1; }
+          grep -q 'baseband_guard: deny' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: deny dmesg line missing (phone test reads it)"; exit 1; }
+          grep -q 'is_zram_device' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: zram whitelist missing"; exit 1; }
+          grep -q '#include <linux/mm.h>' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: phoenix mm.h adaptation missing (get_cmdline decl)"; exit 1; }
+          # LSM hook set (hlist registration via DEFINE_LSM).
+          grep -q 'LSM_HOOK_INIT(file_permission,' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: file_permission hook missing"; exit 1; }
+          grep -q 'LSM_HOOK_INIT(file_ioctl,' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: file_ioctl hook missing"; exit 1; }
+          grep -q 'LSM_HOOK_INIT(inode_setattr,' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: inode_setattr hook missing"; exit 1; }
+          grep -q 'LSM_HOOK_INIT(bprm_set_creds,' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: bprm_set_creds hook missing (pre-5.8 form)"; exit 1; }
+          grep -q 'LSM_HOOK_INIT(cred_transfer,' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: cred_transfer hook missing"; exit 1; }
+          grep -q 'LSM_HOOK_INIT(cred_prepare,' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: cred_prepare hook missing"; exit 1; }
+          grep -q 'LSM_HOOK_INIT(file_ioctl_compat,' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: file_ioctl_compat hook missing"; exit 1; }
+          grep -q 'DEFINE_LSM(baseband_guard)' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: DEFINE_LSM(baseband_guard) missing"; exit 1; }
+          grep -q '.blobs = &bbg_blob_sizes' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: BBG blob sizes not registered with DEFINE_LSM"; exit 1; }
+          grep -q 'security_add_hooks_compat(bb_hooks, ARRAY_SIZE(bb_hooks))' kernel/security/baseband-guard/baseband_guard.c || { echo "ERROR: hook registration call missing"; exit 1; }
+          # Tracing: root-domain marking (su/magisk/ksu SIDs).
+          grep -q 'u:r:ksu:s0' kernel/security/baseband-guard/tracing/tracing.c || { echo "ERROR: ksu domain resolution missing (FinaSU root would not be marked)"; exit 1; }
+          grep -q 'u:r:su:s0' kernel/security/baseband-guard/tracing/tracing.c || { echo "ERROR: su domain resolution missing"; exit 1; }
+          grep -q 'u:r:magisk:s0' kernel/security/baseband-guard/tracing/tracing.c || { echo "ERROR: magisk domain resolution missing"; exit 1; }
+          grep -q 'is_untrusted_process = 1' kernel/security/baseband-guard/tracing/tracing.c || { echo "ERROR: untrusted marking assignment missing"; exit 1; }
+          grep -q '.lbs_cred = sizeof(struct bbg_cred_security_struct)' kernel/security/baseband-guard/tracing/tracing.c || { echo "ERROR: BBG cred blob size missing"; exit 1; }
+          grep -q 'selinux_cred(current_cred())' kernel/security/baseband-guard/tracing/tracing.c || { echo "ERROR: SELinux cred read missing (marking needs resolved SIDs)"; exit 1; }
+          grep -q 'has been marked as untrusted process' kernel/security/baseband-guard/tracing/tracing.c || { echo "ERROR: untrusted-marking dmesg line missing"; exit 1; }
+          # Partition resolution: legacy get_gendisk/disk_get_part path.
+          grep -q 'get_gendisk(dev, &partno)' kernel/security/baseband-guard/blkdev_helper.c || { echo "ERROR: get_gendisk resolution missing"; exit 1; }
+          grep -q 'disk_get_part(disk, partno)' kernel/security/baseband-guard/blkdev_helper.c || { echo "ERROR: disk_get_part resolution missing"; exit 1; }
+          grep -q 'partition_name_in_allowlist' kernel/security/baseband-guard/blkdev_helper.c || { echo "ERROR: allowlist matcher missing"; exit 1; }
+          grep -q 'androidboot.slot_suffix=' kernel/security/baseband-guard/blkdev_helper.c || { echo "ERROR: slot-suffix handling missing"; exit 1; }
+          # Makefile: composite wiring, pinned version, compat probes.
+          grep -q 'bbg-objs += baseband_guard.o' kernel/security/baseband-guard/Makefile || { echo "ERROR: baseband_guard.o not in bbg composite"; exit 1; }
+          grep -q 'bbg-objs += tracing/tracing.o' kernel/security/baseband-guard/Makefile || { echo "ERROR: tracing.o not in bbg composite"; exit 1; }
+          grep -q 'bbg-objs += blkdev_helper.o' kernel/security/baseband-guard/Makefile || { echo "ERROR: blkdev_helper.o not in bbg composite"; exit 1; }
+          grep -q 'obj-$(CONFIG_BBG) += bbg.o' kernel/security/baseband-guard/Makefile || { echo "ERROR: bbg.o obj wiring missing"; exit 1; }
+          grep -q 'COMMIT_SHA := 028ff7f' kernel/security/baseband-guard/Makefile || { echo "ERROR: BBG version pin missing from Makefile"; exit 1; }
+          grep -q 'REPO_LINK := https://github.com/vc-teahouse/Baseband-guard' kernel/security/baseband-guard/Makefile || { echo "ERROR: BBG repo pin missing from Makefile"; exit 1; }
+          ! grep -q 'GIT_BIN' kernel/security/baseband-guard/Makefile || { echo "ERROR: git fetch probe still in BBG Makefile (in-tree copy must stay pinned)"; exit 1; }
+          grep -q 'BBG_USE_DEFINE_LSM' kernel/security/baseband-guard/Makefile || { echo "ERROR: DEFINE_LSM probe missing from BBG Makefile"; exit 1; }
+          grep -q 'BB_HAS_IOCTL_COMPAT' kernel/security/baseband-guard/Makefile || { echo "ERROR: ioctl-compat probe missing from BBG Makefile"; exit 1; }
+          grep -q 'BB_HAS_SELINUX_STATE' kernel/security/baseband-guard/Makefile || { echo "ERROR: selinux_state probe missing from BBG Makefile"; exit 1; }
+          grep -q 'BBG_COMPAT_SELINUX_CRED' kernel/security/baseband-guard/Makefile || { echo "ERROR: selinux_cred probe missing from BBG Makefile"; exit 1; }
+          ! grep -qE 'ccflags.*-O3' kernel/security/baseband-guard/Makefile || { echo "ERROR: O3 flag present in BBG Makefile (no O3 on camellia)"; exit 1; }
+          # Phoenix LSM framework proofs (5.1+ hlist form BBG needs).
+          grep -qF '#define DEFINE_LSM(lsm)' kernel/include/linux/lsm_hooks.h || { echo "ERROR: DEFINE_LSM missing from lsm_hooks.h (BBG modern path would not trigger)"; exit 1; }
+          grep -q 'struct hlist_node' kernel/include/linux/lsm_hooks.h || { echo "ERROR: hlist hook lists missing from lsm_hooks.h"; exit 1; }
+          grep -q 'security_add_hooks(struct security_hook_list \*hooks, int count,' kernel/include/linux/lsm_hooks.h || { echo "ERROR: 3-arg security_add_hooks decl missing"; exit 1; }
+          for h in file_permission file_ioctl file_ioctl_compat inode_setattr bprm_set_creds cred_prepare cred_transfer; do
+            grep -q "LSM_HOOK(.*$h," kernel/include/linux/lsm_hook_defs.h || { echo "ERROR: LSM hook $h missing from lsm_hook_defs.h"; exit 1; }
+          done
+          grep -q 'ordered_lsm_parse(builtin_lsm_order' kernel/security/security.c || { echo "ERROR: CONFIG_LSM ordered init missing from security.c"; exit 1; }
+          grep -q 'kzalloc(blob_sizes.lbs_cred, gfp)' kernel/security/security.c || { echo "ERROR: zeroed cred-blob alloc missing (BBG mark default would be undefined)"; exit 1; }
+          grep -q 'DEFINE_LSM(selinux)' kernel/security/selinux/hooks.c || { echo "ERROR: SELinux DEFINE_LSM missing"; exit 1; }
+          grep -q 'LSM_FLAG_LEGACY_MAJOR' kernel/security/selinux/hooks.c || { echo "ERROR: SELinux legacy-major flag missing"; exit 1; }
+          grep -q 'selinux_cred(const struct cred \*cred)' kernel/security/selinux/include/objsec.h || { echo "ERROR: selinux_cred accessor missing from objsec.h"; exit 1; }
+          grep -q 'extern struct selinux_state selinux_state;' kernel/security/selinux/include/security.h || { echo "ERROR: selinux_state missing from SELinux security.h"; exit 1; }
+          grep -q 'disk_get_part(struct gendisk \*disk, int partno)' kernel/include/linux/genhd.h || { echo "ERROR: disk_get_part missing from genhd.h"; exit 1; }
+          grep -q 'struct partition_meta_info' kernel/include/linux/genhd.h || { echo "ERROR: partition_meta_info missing from genhd.h (volname resolution)"; exit 1; }
+          grep -q 'get_gendisk(dev_t dev, int \*partno)' kernel/include/linux/genhd.h || { echo "ERROR: get_gendisk missing from genhd.h"; exit 1; }
+          grep -q 'lookup_bdev(const char \*)' kernel/include/linux/fs.h || { echo "ERROR: lookup_bdev decl missing from fs.h"; exit 1; }
+          grep -q 'blkdev_get_by_dev(dev_t dev, fmode_t mode,' kernel/include/linux/fs.h || { echo "ERROR: blkdev_get_by_dev decl missing from fs.h"; exit 1; }
+          grep -q 'int get_cmdline(struct task_struct \*task, char \*buffer, int buflen);' kernel/include/linux/mm.h || { echo "ERROR: get_cmdline decl missing from mm.h"; exit 1; }
+          # Wiring: Kconfig source + LSM string + Makefile + defconfig.
+          grep -q 'source "security/baseband-guard/Kconfig"' kernel/security/Kconfig || { echo "ERROR: baseband-guard Kconfig source missing from security/Kconfig"; exit 1; }
+          grep -q 'default "lockdown,yama,loadpin,safesetid,integrity,selinux,baseband_guard,smack,tomoyo,apparmor,bpf"' kernel/security/Kconfig || { echo "ERROR: baseband_guard not after selinux in LSM default"; exit 1; }
+          grep -q 'obj-$(CONFIG_BBG)' kernel/security/Makefile || { echo "ERROR: baseband-guard obj wiring missing from security/Makefile"; exit 1; }
+          grep -q '^CONFIG_BBG=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_BBG not =y in camellia_defconfig"; exit 1; }
+          grep -q '^# CONFIG_BBG_BLOCK_BOOT is not set$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: BBG_BLOCK_BOOT not explicitly off in defconfig (boot flashing must stay possible)"; exit 1; }
+          grep -q '^# CONFIG_BBG_BLOCK_RECOVERY is not set$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: BBG_BLOCK_RECOVERY not explicitly off in defconfig"; exit 1; }
+          ! grep -q '^CONFIG_BBG_BLOCK_BOOT=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: BBG_BLOCK_BOOT=y in defconfig (must stay off)"; exit 1; }
+          ! grep -q '^CONFIG_BBG_BLOCK_RECOVERY=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: BBG_BLOCK_RECOVERY=y in defconfig (must stay off)"; exit 1; }
+          grep -q '^CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_CPU_FREQ_GOV_SCHEDUTIL not explicit in defconfig (Stage 10 preservation)"; exit 1; }
+          # FinaSU/SUSFS non-interference: BBG must not touch the
+          # crowning (setprocattr) path or SUSFS internals.
+          ! grep -rq 'setprocattr' kernel/security/baseband-guard/ || { echo "ERROR: BBG references setprocattr (FinaSU crowning path must stay untouched)"; exit 1; }
+          ! grep -rqi 'susfs' kernel/security/baseband-guard/ || { echo "ERROR: BBG references SUSFS (layers must stay independent)"; exit 1; }
+          echo "Stage 12 BBG source/wiring gates OK (vc-teahouse/Baseband-guard 028ff7f, allowlist boot/recovery writable + BLOCK_* off, deny paths + DEFINE_LSM hlist hooks, phoenix LSM framework proofs, LSM string after selinux, FinaSU crowning untouched)"
+
+          # Stage 13 BTF source/wiring gates: defconfig symbols,
+          # Kconfig deps, the completed link wiring (gen_btf
+          # invoked, not just defined), the Python BTF-ID
+          # resolver, and the pahole version window.
+          for sym in DEBUG_KERNEL DEBUG_INFO DEBUG_INFO_DWARF4 DEBUG_INFO_BTF; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage13 CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          ! grep -q '^CONFIG_DEBUG_INFO_REDUCED=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: DEBUG_INFO_REDUCED on (pahole needs full struct DWARF)"; exit 1; }
+          ! grep -q '^CONFIG_DEBUG_INFO_SPLIT=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: DEBUG_INFO_SPLIT on (split DWARF would hide type info from pahole)"; exit 1; }
+          grep -q '^config DEBUG_INFO_BTF$' kernel/lib/Kconfig.debug || { echo "ERROR: DEBUG_INFO_BTF missing from lib/Kconfig.debug"; exit 1; }
+          grep -q 'Generate BTF typeinfo' kernel/lib/Kconfig.debug || { echo "ERROR: DEBUG_INFO_BTF help missing from lib/Kconfig.debug"; exit 1; }
+          ! grep -q 'DEBUG_INFO_BTF_MODULES' kernel/lib/Kconfig.debug || { echo "ERROR: DEBUG_INFO_BTF_MODULES appeared in Kconfig.debug (stage design assumed no module-BTF path; revisit)"; exit 1; }
+          grep -q 'gen_btf()' kernel/scripts/link-vmlinux.sh || { echo "ERROR: gen_btf() missing from link-vmlinux.sh"; exit 1; }
+          grep -q 'gen_btf .tmp_vmlinux.btf' kernel/scripts/link-vmlinux.sh || { echo "ERROR: gen_btf is defined but never invoked in link-vmlinux.sh (Stage 13 wiring missing)"; exit 1; }
+          grep -q 'btf_vmlinux_bin_o=.btf.vmlinux.bin.o' kernel/scripts/link-vmlinux.sh || { echo "ERROR: btf_vmlinux_bin_o never assigned in link-vmlinux.sh (.BTF would not link into vmlinux)"; exit 1; }
+          grep -q 'need at least v1.13' kernel/scripts/link-vmlinux.sh || { echo "ERROR: gen_btf pahole minimum-version check missing"; exit 1; }
+          grep -q 'RESOLVE_BTFIDS.*resolve_btfids.py' kernel/Makefile || { echo "ERROR: Makefile RESOLVE_BTFIDS does not point at the Python resolver"; exit 1; }
+          test -f kernel/tools/bpf/resolve_btfids/resolve_btfids.py || { echo "ERROR: tools/bpf/resolve_btfids/resolve_btfids.py missing"; exit 1; }
+          python3 -m py_compile kernel/tools/bpf/resolve_btfids/resolve_btfids.py || { echo "ERROR: resolve_btfids.py does not compile"; exit 1; }
+          grep -q '__start_BTF' kernel/include/asm-generic/vmlinux.lds.h || { echo "ERROR: .BTF section missing from vmlinux.lds.h"; exit 1; }
+          grep -q 'BTF_ID_LIST(bpf_ctx_convert_btf_id)' kernel/kernel/bpf/btf.c || { echo "ERROR: bpf_ctx_convert BTF_ID list missing from btf.c (resolver target gone?)"; exit 1; }
+          pahole --version
+          PAHOLE_VER="$(pahole --version | sed -E 's/.*v([0-9]+)\.([0-9]+).*/\1\2/')"
+          [ "$PAHOLE_VER" -ge 116 ] && [ "$PAHOLE_VER" -le 123 ] || { echo "ERROR: pahole $(pahole --version) outside the 1.16..1.23 window"; exit 1; }
+          echo "Stage 13 BTF source/wiring gates OK (DEBUG_KERNEL/DEBUG_INFO/DWARF4/BTF defconfig, Kconfig BTF present with no module-BTF path, gen_btf invoked + .btf object linked, Python resolver wired + compiles, .BTF lds section + bpf_ctx_convert ID list present, pahole $(pahole --version))"
+
+          # Stage 5 preservation gates (RAM c45cad18 + Gaming 7cf2404f):
+          # Stage 3 swaps only the root driver; every Stage 5 default stays.
+          for sym in CRYPTO_ZSTD IOSCHED_BFQ BFQ_GROUP_IOSCHED; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage5 RAM CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          grep -q 'elevator_get(q, "bfq", false)' kernel/block/elevator.c || { echo "ERROR: Stage5 BFQ mq default missing in elevator.c"; exit 1; }
+          grep -q 'default_compressor = "lz4"' kernel/drivers/block/zram/zram_drv.c || { echo "ERROR: Stage5 zram default compressor is not lz4"; exit 1; }
+          grep -q 'int vm_swappiness = 100;' kernel/mm/vmscan.c || { echo "ERROR: Stage5 vm_swappiness default != 100"; exit 1; }
+          grep -q 'int watermark_scale_factor = 30;' kernel/mm/page_alloc.c || { echo "ERROR: Stage5 watermark_scale_factor != 30"; exit 1; }
+          grep -q 'int dirty_background_ratio = 5;' kernel/mm/page-writeback.c || { echo "ERROR: Stage5 dirty_background_ratio != 5"; exit 1; }
+          grep -q 'int vm_dirty_ratio = 10;' kernel/mm/page-writeback.c || { echo "ERROR: Stage5 vm_dirty_ratio != 10"; exit 1; }
+          grep -q 'sysctl_vfs_cache_pressure __read_mostly = 50;' kernel/fs/dcache.c || { echo "ERROR: Stage5 vfs_cache_pressure != 50"; exit 1; }
+          grep -q 'tunables->up_rate_limit_us = 500;' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 Gaming schedutil big-cluster up_rate_limit 500us missing"; exit 1; }
+          grep -q 'cpumask_test_cpu(6, policy->cpus)' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 Gaming schedutil big-cluster gate missing"; exit 1; }
+          grep -q '#define DEFAULT_DVFS_MARGIN 150' kernel/drivers/misc/mediatek/gpu/ged/src/ged_dvfs.c || { echo "ERROR: Stage5 Gaming GED DVFS margin != 150"; exit 1; }
+          grep -q '#define DEFAULT_GCC_UP_STEP 10' kernel/drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/fbt_cpu.c || { echo "ERROR: Stage5 Gaming FPSGO GCC up_step != 10"; exit 1; }
+          grep -q 'TZCPU_INITCFG_TRIP_1_TEMP.*(68000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/tzcpu_initcfg.h || { echo "ERROR: Stage5 Gaming tzcpu TRIP_1 != 68000"; exit 1; }
+          grep -q 'TZCPU_INITCFG_TRIP_0_TEMP.*(117000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/tzcpu_initcfg.h || { echo "ERROR: tzcpu TRIP_0 sysrst changed (must stay 117000)"; exit 1; }
+          grep -q 'CLATM_INIT_CFG_0_TARGET_TJ.*(78000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/clatm_initcfg.h || { echo "ERROR: Stage5 Gaming ATM TARGET_TJ != 78000"; exit 1; }
+          grep -q 'CLCTM_TARGET_TJ.*(85000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/clatm_initcfg.h || { echo "ERROR: CLCTM skin target changed (must stay 85000)"; exit 1; }
+          grep -q 'temp_th = 68;' kernel/drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/thermal_aware.c || { echo "ERROR: Stage5 Gaming FPSGO thermal_aware temp_th != 68"; exit 1; }
+          echo "Stage 5 RAM+Gaming preservation OK (defconfig, elevator/zram/VM, schedutil/GED/FPSGO/thermal)"
+          # Stage 5 fast-charge pack gates (source, a9bb2801) — filled
+          # 2026-12-10 per STAGE3-REGUARD.md section 7, mirroring
+          # phoenix-stage5.yml @ a9bb2801. Through Stage 7 AnyKernel3
+          # packaged Image.gz ONLY and the phone kept its stock charger
+          # DT, so the 2.5A step and the 45C cap are carried by compiled
+          # driver clamps, asserted first. Stage 8 delivers the built
+          # dtb (dtb.img, step 9), so the DT values below now also reach
+          # the phone; they agree with the driver clamps, which remain
+          # the primary enforcement.
+          grep -q '#define S5_CHARGE_CC_MAX_UA.2500000' kernel/drivers/power/supply/mediatek/charger/mtk_charger_intf.h || { echo "ERROR: S5_CHARGE_CC_MAX_UA != 2500000"; exit 1; }
+          grep -q '#define S5_CHARGE_CC_HOT_UA.2000000' kernel/drivers/power/supply/mediatek/charger/mtk_charger_intf.h || { echo "ERROR: S5_CHARGE_CC_HOT_UA != 2000000"; exit 1; }
+          grep -q '#define S5_CHARGE_HOT_TEMP_C.45' kernel/drivers/power/supply/mediatek/charger/mtk_charger_intf.h || { echo "ERROR: S5_CHARGE_HOT_TEMP_C != 45"; exit 1; }
+          grep -q 'int s5_charge_cc_cap_ua(struct charger_manager \*info)' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: s5_charge_cc_cap_ua definition missing"; exit 1; }
+          grep -q 'info->battery_temp >= S5_CHARGE_HOT_TEMP_C' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: 45C cap comparison missing"; exit 1; }
+          grep -q 'sw_jeita->cc = s5_charge_cc_cap_ua(info)' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: JEITA cc driver clamp missing"; exit 1; }
+          grep -q 'info->data.ac_charger_current = S5_CHARGE_CC_MAX_UA' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: driver-side ac_charger_current raise missing"; exit 1; }
+          grep -q 'info->data.ac_charger_input_current = S5_CHARGE_CC_MAX_UA' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: driver-side ac input raise missing"; exit 1; }
+          grep -q 'info->data.jeita_temp_t4_to_t5_cc = S5_CHARGE_CC_HOT_UA' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: driver-side JEITA hot cc cap missing"; exit 1; }
+          grep -q 'pdata->charging_current_limit = s5_charge_cc_cap_ua(info)' kernel/drivers/power/supply/mediatek/charger/mtk_switch_charging2.c || { echo "ERROR: final charging-current clamp missing in switch_charging2"; exit 1; }
+          grep -q 'if (uA > 2500000)' kernel/drivers/power/supply/mediatek/charger/mt6362-chg.c || { echo "ERROR: MT6362 ICHG hard cap missing"; exit 1; }
+          grep -q '.ichg = 2500000,' kernel/drivers/power/supply/mediatek/charger/mt6362-chg.c || { echo "ERROR: mt6362 default ichg != 2500000"; exit 1; }
+          grep -q '2500000, 1800000, 1400000, 1200000, 1000000,' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: graduated QC2 thermal array missing"; exit 1; }
+          grep -q 'charger_get_input_current_limit' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: input-current accessor missing"; exit 1; }
+          grep -q 'ac_charger_current = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: ac_charger_current != 2500000 in mt6833.dts"; exit 1; }
+          grep -q 'ac_charger_input_current = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: ac_charger_input_current != 2500000"; exit 1; }
+          grep -q 'jeita_temp_t4_to_t5_cc = <2000000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: JEITA >45C cc != 2000000"; exit 1; }
+          grep -q 'jeita_temp_t3_to_t4_cc = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: JEITA normal cc != 2500000"; exit 1; }
+          grep -q 'temp_t4_thres = <45>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: temp_t4_thres != 45"; exit 1; }
+          grep -q 'temp_t5_thres = <58>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: temp_t5_thres changed (emergency stop must stay 58)"; exit 1; }
+          grep -q 'max_charge_temp = <58>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: max_charge_temp changed (must stay 58)"; exit 1; }
+          grep -q 'ichg = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6360.dtsi || { echo "ERROR: mt6360.dtsi ichg != 2500000"; exit 1; }
+          echo "Stage 5 fast-charge preservation OK (driver clamps carry 2.5A step + 45C cap; DT values correct; 58C stop intact)"
+          # Stage 6 NET pack gates (defconfig level; the built-.config
+          # proofs run in step 7 right after defconfig and again in
+          # step 8). Every Stage 6 symbol must be present in the
+          # defconfig exactly as committed — a missing line here means
+          # the NET block was lost, not a Kconfig resolution issue.
+          for sym in TCP_CONG_ADVANCED TCP_CONG_CUBIC TCP_CONG_BBR DEFAULT_BBR NET_SCHED NET_SCH_FQ NET_SCH_FQ_CODEL \
+                     NET_SCH_DEFAULT DEFAULT_FQ_CODEL IPV6 NETFILTER NETFILTER_ADVANCED NF_CONNTRACK NF_CONNTRACK_IPV4 \
+                     NF_CONNTRACK_IPV6 NF_NAT_IPV4 NF_NAT_IPV6 NETFILTER_XTABLES IP_NF_IPTABLES IP6_NF_IPTABLES \
+                     NETFILTER_NETLINK_QUEUE IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
+                     IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP IP_SET_HASH_IPPORTNET \
+                     IP_SET_HASH_IPMAC IP_SET_HASH_MAC IP_SET_HASH_NETPORTNET IP_SET_HASH_NET IP_SET_HASH_NETNET \
+                     IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE IP_SET_LIST_SET NETFILTER_XT_SET NF_TABLES NF_TABLES_IPV4 \
+                     NF_TABLES_IPV6 NF_TABLES_INET NF_TABLES_ARP NF_TABLES_BRIDGE NF_TABLES_NETDEV NFT_EXTHDR NFT_META \
+                     NFT_RT NFT_NUMGEN NFT_CT NFT_SET_RBTREE NFT_SET_HASH NFT_SET_BITMAP NFT_COUNTER NFT_LOG NFT_LIMIT \
+                     NFT_MASQ NFT_REDIR NFT_NAT NFT_OBJREF NFT_QUEUE NFT_QUOTA NFT_REJECT NFT_COMPAT NFT_HASH \
+                     NFT_FIB_INET NFT_SOCKET NFT_DUP_NETDEV NFT_FWD_NETDEV NFT_FIB_NETDEV NFT_CHAIN_ROUTE_IPV4 \
+                     NFT_CHAIN_ROUTE_IPV6 NFT_CHAIN_NAT_IPV4 NFT_CHAIN_NAT_IPV6 NFT_MASQ_IPV4 NFT_MASQ_IPV6 \
+                     NFT_REDIR_IPV4 NFT_REDIR_IPV6 NFT_DUP_IPV4 NFT_DUP_IPV6 NFT_FIB_IPV4 NFT_FIB_IPV6 NFT_BRIDGE_META \
+                     NFT_BRIDGE_REJECT; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage6 CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          grep -q '^CONFIG_IP_SET_MAX=65534$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage6 CONFIG_IP_SET_MAX != 65534 in defconfig"; exit 1; }
+          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage6 DEFAULT_TCP_CONG line missing in defconfig"; exit 1; }
+          grep -q '^CONFIG_DEFAULT_NET_SCH="fq_codel"$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage6 DEFAULT_NET_SCH line missing in defconfig"; exit 1; }
+          # Kconfig sources for the choice traps: DEFAULT_BBR is only
+          # visible when TCP_CONG_BBR=y, DEFAULT_FQ_CODEL only inside
+          # NET_SCH_DEFAULT when NET_SCH_FQ_CODEL is on. Assert the
+          # tree still carries those definitions (wrong base guard).
+          grep -q 'config TCP_CONG_BBR' kernel/net/ipv4/Kconfig || { echo "ERROR: TCP_CONG_BBR missing from net/ipv4/Kconfig (wrong base)"; exit 1; }
+          grep -q 'config DEFAULT_BBR' kernel/net/ipv4/Kconfig || { echo "ERROR: DEFAULT_BBR choice missing from net/ipv4/Kconfig"; exit 1; }
+          grep -q 'config NET_SCH_FQ_CODEL' kernel/net/sched/Kconfig || { echo "ERROR: NET_SCH_FQ_CODEL missing from net/sched/Kconfig"; exit 1; }
+          grep -q 'config DEFAULT_FQ_CODEL' kernel/net/sched/Kconfig || { echo "ERROR: DEFAULT_FQ_CODEL choice missing from net/sched/Kconfig"; exit 1; }
+          grep -q 'config IP_SET_MAX' kernel/net/netfilter/ipset/Kconfig || { echo "ERROR: IP_SET_MAX missing from ipset Kconfig"; exit 1; }
+          grep -q 'config NF_TABLES$' kernel/net/netfilter/Kconfig || { echo "ERROR: NF_TABLES missing from netfilter Kconfig"; exit 1; }
+          # nft_socket.c vs the backported nftables API: the phoenix
+          # BPF-5.10 backport updated nf_tables.h (ctx->afi->family,
+          # nft_parse_register_store) and the other nft_*.c files but
+          # left nft_socket.c on the 4.14 API — latent until
+          # NFT_SOCKET=y (Stage 6 run 48478643309 compile failure).
+          # Stage 6 ports nft_socket.c; gate it so it cannot regress.
+          grep -q 'ctx->afi->family' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket.c not ported to ctx->afi->family (backported nftables API)"; exit 1; }
+          grep -q 'nft_parse_register_store(ctx, tb\[NFTA_SOCKET_DREG\]' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket.c not using nft_parse_register_store"; exit 1; }
+          ! grep -q 'nft_parse_register(tb' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket.c still calls removed nft_parse_register"; exit 1; }
+          grep -q '#include <net/inet_timewait_sock.h>' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket.c missing inet_timewait_sock.h (nf_socket.h inline needs inet_twsk)"; exit 1; }
+          ! grep -q 'dreg:8' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket dreg is a bit-field (nft_parse_register_store takes its address)"; exit 1; }
+          echo "Stage 6 NET defconfig gates OK (88 symbols: BBR/fq_codel defaults, IPSet MAX 65534 + 16 types, nftables families + expressions, explicit netfilter deps)"
+          # Stage 7 KSM + power-efficient WQ gates (defconfig + source).
+          grep -q '^CONFIG_KSM=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage7 CONFIG_KSM not =y in camellia_defconfig"; exit 1; }
+          grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage7 CONFIG_WQ_POWER_EFFICIENT_DEFAULT not =y in camellia_defconfig"; exit 1; }
+          grep -q '^CONFIG_JUMP_LABEL=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage7 CONFIG_JUMP_LABEL not =y in camellia_defconfig (jump_label.o would not build; WQ 1-liner dead)"; exit 1; }
+          grep -q 'config JUMP_LABEL' kernel/arch/Kconfig || { echo "ERROR: JUMP_LABEL missing from arch/Kconfig (wrong base)"; exit 1; }
+          grep -q 'obj-$(CONFIG_JUMP_LABEL) += jump_label.o' kernel/kernel/Makefile || { echo "ERROR: jump_label.o wiring missing from kernel/Makefile"; exit 1; }
+          grep -q 'config KSM$' kernel/mm/Kconfig || { echo "ERROR: KSM missing from mm/Kconfig (wrong base)"; exit 1; }
+          grep -q 'obj-$(CONFIG_KSM) += ksm.o' kernel/mm/Makefile || { echo "ERROR: ksm.o wiring missing from mm/Makefile"; exit 1; }
+          # Runtime-off proof: KSM must ship stopped. ksm_run starts at
+          # KSM_RUN_STOP (0); merging only starts when root writes 1 to
+          # /sys/kernel/mm/ksm/run. Gate the initialiser so no future
+          # edit silently enables KSM at runtime.
+          grep -q 'static unsigned long ksm_run = KSM_RUN_STOP;' kernel/mm/ksm.c || { echo "ERROR: ksm_run does not initialise to KSM_RUN_STOP (KSM would not ship runtime-off)"; exit 1; }
+          grep -q '#define KSM_RUN_STOP' kernel/mm/ksm.c || { echo "ERROR: KSM_RUN_STOP define missing from mm/ksm.c"; exit 1; }
+          grep -q 'config WQ_POWER_EFFICIENT_DEFAULT' kernel/kernel/power/Kconfig || { echo "ERROR: WQ_POWER_EFFICIENT_DEFAULT missing from kernel/power/Kconfig"; exit 1; }
+          grep -q 'WQ_POWER_EFFICIENT' kernel/include/linux/workqueue.h || { echo "ERROR: WQ_POWER_EFFICIENT flag missing from workqueue.h"; exit 1; }
+          grep -q 'extern struct workqueue_struct \*system_power_efficient_wq;' kernel/include/linux/workqueue.h || { echo "ERROR: system_power_efficient_wq missing from workqueue.h"; exit 1; }
+          grep -q 'wq_power_efficient = IS_ENABLED(CONFIG_WQ_POWER_EFFICIENT_DEFAULT)' kernel/kernel/workqueue.c || { echo "ERROR: wq_power_efficient default plumbing missing from workqueue.c"; exit 1; }
+          # jump_label 1-liner (6.6 S3): rate-limit deferred work must
+          # queue on system_power_efficient_wq, and the old system_wq
+          # schedule_delayed_work form must be gone.
+          grep -q 'queue_delayed_work(system_power_efficient_wq, work, rate_limit)' kernel/kernel/jump_label.c || { echo "ERROR: jump_label.c not using system_power_efficient_wq (Stage 7 1-liner missing)"; exit 1; }
+          ! grep -q 'schedule_delayed_work(work, rate_limit)' kernel/kernel/jump_label.c || { echo "ERROR: jump_label.c still schedules on system_wq (old schedule_delayed_work form present)"; exit 1; }
+          echo "Stage 7 KSM+WQ defconfig/source gates OK (KSM=y runtime-off via KSM_RUN_STOP, WQ_POWER_EFFICIENT_DEFAULT=y, JUMP_LABEL=y, jump_label on system_power_efficient_wq)"
+          # Stage 8 ramoops gates (defconfig + DT source + driver).
+          # PSTORE set was already =y before Stage 8; gate it so the
+          # node can never ship without its driver (or vice versa).
+          for sym in PSTORE PSTORE_RAM PSTORE_CONSOLE PSTORE_PMSG; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage8 CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          grep -q 'config PSTORE_RAM' kernel/fs/pstore/Kconfig || { echo "ERROR: PSTORE_RAM missing from fs/pstore/Kconfig (wrong base)"; exit 1; }
+          grep -q '{ .compatible = "ramoops" }' kernel/fs/pstore/ram.c || { echo "ERROR: ramoops of_match missing from fs/pstore/ram.c"; exit 1; }
+          for prop in record-size console-size ftrace-size pmsg-size ecc-size; do
+            grep -q "\"${prop}\"" kernel/fs/pstore/ram.c || { echo "ERROR: ramoops DT property ${prop} not parsed by fs/pstore/ram.c"; exit 1; }
+          done
+          # DT node: exact strings as committed in mt6833.dts.
+          DTS=kernel/arch/arm64/boot/dts/mediatek/mt6833.dts
+          grep -q 'ramoops@60000000 {' "$DTS" || { echo "ERROR: ramoops@60000000 node missing from mt6833.dts"; exit 1; }
+          grep -q 'compatible = "ramoops";' "$DTS" || { echo "ERROR: ramoops compatible missing"; exit 1; }
+          grep -q 'reg = <0 0x60000000 0 0x100000>;' "$DTS" || { echo "ERROR: ramoops reg != 0x60000000+0x100000"; exit 1; }
+          grep -q 'record-size = <0x20000>;' "$DTS" || { echo "ERROR: ramoops record-size != 0x20000"; exit 1; }
+          grep -q 'console-size = <0x20000>;' "$DTS" || { echo "ERROR: ramoops console-size != 0x20000"; exit 1; }
+          grep -q 'pmsg-size = <0x20000>;' "$DTS" || { echo "ERROR: ramoops pmsg-size != 0x20000"; exit 1; }
+          grep -q 'ftrace-size = <0>;' "$DTS" || { echo "ERROR: ramoops ftrace-size != 0 (PSTORE_FTRACE off)"; exit 1; }
+          grep -q 'ecc-size = <16>;' "$DTS" || { echo "ERROR: ramoops ecc-size != 16"; exit 1; }
+          # Structural proof: ramoops is the first reserved-memory
+          # child (reserved before dynamic carveouts allocate), its
+          # reg is the only fixed reg in the node (no fixed-region
+          # overlap possible), and it sits inside the memory node
+          # below the framebuffer base.
+          python3 - <<'PYEOF'
+          import re
+          s = open("kernel/arch/arm64/boot/dts/mediatek/mt6833.dts").read()
+          blk = s[s.index("reserved_memory: reserved-memory"):]
+          blk = blk[:blk.index("\n\t};")]
+          assert blk.index("ramoops@60000000") < blk.index("reserve-memory-ssmr"), "ramoops is not the first reserved-memory child"
+          regs = re.findall(r"reg = <([^>]+)>;", blk)
+          assert regs == ["0 0x60000000 0 0x100000"], f"unexpected fixed regs in reserved-memory: {regs}"
+          m = re.search(r'device_type = "memory";\s*reg = <0 (0x[0-9a-fA-F]+) 0 (0x[0-9a-fA-F]+)>;', s)
+          assert m, "memory node reg not found"
+          base, size = int(m.group(1), 16), int(m.group(2), 16)
+          assert base <= 0x60000000 and 0x60000000 + 0x100000 <= base + size, "ramoops region outside memory node"
+          assert 0x60000000 + 0x100000 <= 0x7E605000, "ramoops region reaches framebuffer base"
+          assert (0x100000 - 0x20000 - 0x20000 - 0) // 0x20000 == 6, "ramoops layout math changed"
+          print("Stage 8 DT structural gates OK (ramoops first child, sole fixed reg, inside memory, 6 records)")
+          PYEOF
+          echo "Stage 8 ramoops defconfig/DT gates OK (PSTORE set =y, ramoops@60000000 1MB, record/console/pmsg 128K, ecc 16)"
+          # Stage 9 Re-Kernel gates (source presence, wiring, 4.14
+          # adaptation invariants). Source: Sakion-Team/Re-Kernel
+          # v11.7 @ac08296 (6.6 Stage 8 lineage), built-in.
+          for f in Kconfig Makefile rekernel.h rekernel_internal.h rekernel_main.c rekernel_binder.c rekernel_signal.c rekernel_netlink.c rekernel_netfilter.c; do
+            test -f "kernel/drivers/rekernel/$f" || { echo "ERROR: drivers/rekernel/$f missing"; exit 1; }
+          done
+          grep -q 'REKERNEL_MAJOR_VERSION                "11.7"' kernel/drivers/rekernel/rekernel.h || { echo "ERROR: Re-Kernel version is not 11.7"; exit 1; }
+          grep -q 'ac08296174d7' kernel/drivers/rekernel/rekernel_binder.c || { echo "ERROR: Re-Kernel source pin ac08296 missing from rekernel_binder.c"; exit 1; }
+          grep -q '^CONFIG_REKERNEL=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_REKERNEL not =y in camellia_defconfig"; exit 1; }
+          ! grep -q '^CONFIG_REKERNEL_NETWORK=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: REKERNEL_NETWORK on (must stay off, 6.6 parity)"; exit 1; }
+          ! grep -q '^CONFIG_REKERNEL_LEGACY_NETLINK=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: REKERNEL_LEGACY_NETLINK on (genl is the transport)"; exit 1; }
+          grep -q 'source "drivers/rekernel/Kconfig"' kernel/drivers/Kconfig || { echo "ERROR: rekernel Kconfig source missing from drivers/Kconfig"; exit 1; }
+          grep -qE 'obj-\$\(CONFIG_REKERNEL\)[[:space:]]+\+= rekernel/' kernel/drivers/Makefile || { echo "ERROR: rekernel obj wiring missing from drivers/Makefile"; exit 1; }
+          grep -q 'config REKERNEL$' kernel/drivers/rekernel/Kconfig || { echo "ERROR: config REKERNEL missing"; exit 1; }
+          grep -q 'depends on ANDROID_BINDER_IPC' kernel/drivers/rekernel/Kconfig || { echo "ERROR: REKERNEL does not depend on ANDROID_BINDER_IPC"; exit 1; }
+          ! grep -q 'depends on MODULES' kernel/drivers/rekernel/Kconfig || { echo "ERROR: REKERNEL still depends on MODULES (built-in adaptation lost)"; exit 1; }
+          grep -q 'obj-$(CONFIG_REKERNEL) += rekernel.o' kernel/drivers/rekernel/Makefile || { echo "ERROR: rekernel built-in obj wiring missing"; exit 1; }
+          ! grep -q '^obj-m' kernel/drivers/rekernel/Makefile || { echo "ERROR: rekernel Makefile still builds a module (obj-m)"; exit 1; }
+          grep -q 'rekernel-y := rekernel_main.o rekernel_netlink.o rekernel_binder.o rekernel_signal.o rekernel_netfilter.o' kernel/drivers/rekernel/Makefile || { echo "ERROR: rekernel composite object list changed"; exit 1; }
+          # Hook wiring: direct calls (no vendor hooks on 4.14).
+          test -f kernel/include/linux/rekernel_hooks.h || { echo "ERROR: rekernel_hooks.h missing"; exit 1; }
+          grep -q 'rekernel_binder_trans_hook(target_proc, proc, thread, tr)' kernel/drivers/android/binder.c || { echo "ERROR: binder trans hook call missing from binder.c"; exit 1; }
+          grep -q 'rekernel_binder_reply_hook(target_proc, proc, thread, tr)' kernel/drivers/android/binder.c || { echo "ERROR: binder reply hook call missing from binder.c"; exit 1; }
+          grep -q 'rekernel_binder_preset_hook(&binder_procs, &binder_procs_lock)' kernel/drivers/android/binder.c || { echo "ERROR: binder preset hook call missing from binder.c"; exit 1; }
+          grep -q 'rekernel_binder_alloc_hook(size, alloc, is_async)' kernel/drivers/android/binder_alloc.c || { echo "ERROR: binder alloc hook call missing from binder_alloc.c"; exit 1; }
+          grep -q 'rekernel_signal_hook(sig, current, t)' kernel/kernel/signal.c || { echo "ERROR: signal hook call missing from signal.c"; exit 1; }
+          ! grep -q 'register_trace_android_vh' kernel/drivers/rekernel/rekernel_binder.c || { echo "ERROR: vendor-hook registration back in rekernel_binder.c (no vendor hooks on 4.14)"; exit 1; }
+          ! grep -qE 'kallsyms_lookup_name\(|register_kprobe' kernel/drivers/rekernel/rekernel_binder.c || { echo "ERROR: kallsyms_lookup_name back in rekernel_binder.c (direct externs expected)"; exit 1; }
+          ! grep -qE 'is_frozen( \|\||\))' kernel/drivers/rekernel/rekernel_binder.c || { echo "ERROR: proc->is_frozen referenced (field does not exist on 4.14 binder)"; exit 1; }
+          ! grep -qE 'outstanding_txns(--| <=| >)' kernel/drivers/rekernel/rekernel_binder.c || { echo "ERROR: outstanding_txns referenced (field does not exist on 4.14 binder)"; exit 1; }
+          # Binder struct move + de-static'd externs.
+          grep -q 'struct binder_proc {' kernel/drivers/android/binder_internal.h || { echo "ERROR: binder_proc not in binder_internal.h (Stage 9 struct move lost)"; exit 1; }
+          grep -q 'struct binder_transaction {' kernel/drivers/android/binder_internal.h || { echo "ERROR: binder_transaction not in binder_internal.h"; exit 1; }
+          grep -q 'extern struct binder_stats binder_stats;' kernel/drivers/android/binder_internal.h || { echo "ERROR: binder_stats extern missing from binder_internal.h"; exit 1; }
+          grep -q 'void binder_proc_dec_tmpref(struct binder_proc \*proc);' kernel/drivers/android/binder_internal.h || { echo "ERROR: binder_proc_dec_tmpref decl missing from binder_internal.h"; exit 1; }
+          grep -q '^struct binder_stats binder_stats;' kernel/drivers/android/binder.c || { echo "ERROR: binder_stats not de-static'd in binder.c"; exit 1; }
+          grep -q '^void binder_proc_dec_tmpref(struct binder_proc \*proc)' kernel/drivers/android/binder.c || { echo "ERROR: binder_proc_dec_tmpref not de-static'd in binder.c"; exit 1; }
+          grep -q 'DEFINE_EVENT(binder_buffer_class, binder_transaction_alloc_buf' kernel/drivers/android/binder_trace.h || { echo "ERROR: binder_transaction_alloc_buf tracepoint missing"; exit 1; }
+          grep -q 'DEFINE_BINDER_FUNCTION_RETURN_EVENT(binder_write_done)' kernel/drivers/android/binder_trace.h || { echo "ERROR: binder_write_done tracepoint missing"; exit 1; }
+          # 4.14 genl + netfilter adaptations.
+          [ "$(grep -c '.policy = rekernel_genl_policy' kernel/drivers/rekernel/rekernel_netlink.c)" = "3" ] || { echo "ERROR: genl policy not attached to all 3 ops (4.14 genl_family has no .policy)"; exit 1; }
+          grep -q 'rekernel_skb_to_full_sk' kernel/drivers/rekernel/rekernel_netfilter.c || { echo "ERROR: skb_to_full_sk 4.14 compat helper missing"; exit 1; }
+          grep -q 'ipv6_find_hdr(socket_buffer, &thoff, -1, &frag_off, &fragflg)' kernel/drivers/rekernel/rekernel_netfilter.c || { echo "ERROR: ipv6_find_hdr fragflg adaptation missing"; exit 1; }
+          grep -q 'NF_IP_PRI_SELINUX_LAST' kernel/drivers/rekernel/rekernel_netfilter.c || { echo "ERROR: netfilter SELinux-last priority missing"; exit 1; }
+          # Generic netlink transport proof: this tree has no
+          # GENERIC_NETLINK config symbol — genetlink.o is obj-y
+          # unconditionally (net/netlink/Makefile). Gate the
+          # source wiring here and the built object in step 8
+          # (run 48497717785 proved the symbol absent while
+          # REKERNEL/ANDROID_BINDER_IPC resolved =y).
+          grep -q 'genetlink.o' kernel/net/netlink/Makefile || { echo "ERROR: genetlink.o missing from net/netlink/Makefile"; exit 1; }
+          grep -q 'int genl_register_family(struct genl_family \*family);' kernel/include/net/genetlink.h || { echo "ERROR: genl_register_family missing from genetlink.h"; exit 1; }
+          echo "Stage 9 Re-Kernel source/wiring gates OK (v11.7 @ac08296 built-in, direct-call hooks, binder struct move, genl/netfilter 4.14 adaptations)"
+          # Stage 10 Governors gates (source pins, wiring, defconfig,
+          # adaptation invariants). Donor: manipvlator/
+          # los_kernel_xiaomi_sm6150 @ 1137338f95 (now
+          # MasMasBertelur/los_kernel_xiaomi_sm6150), the exact donor
+          # HEAD the 6.6 Voice Stage 4 build used.
+          for f in kernel/sched/cpufreq_reflex.c kernel/sched/cpufreq_vorpal.c drivers/misc/kprofiles/main.c drivers/misc/kprofiles/Kconfig drivers/misc/kprofiles/Makefile drivers/misc/kprofiles/version.h; do
+            test -f "kernel/$f" || { echo "ERROR: $f missing"; exit 1; }
+          done
+          grep -q '1137338f95836194463a204faf259edd767052a3' kernel/kernel/sched/cpufreq_reflex.c || { echo "ERROR: donor pin 1137338f95 missing from cpufreq_reflex.c"; exit 1; }
+          grep -q '1137338f95836194463a204faf259edd767052a3' kernel/kernel/sched/cpufreq_vorpal.c || { echo "ERROR: donor pin 1137338f95 missing from cpufreq_vorpal.c"; exit 1; }
+          grep -q '1137338f95836194463a204faf259edd767052a3' kernel/drivers/misc/kprofiles/main.c || { echo "ERROR: donor pin 1137338f95 missing from kprofiles/main.c"; exit 1; }
+          grep -q '#define CPUFREQ_REFLEX_VERSION  "0.4.0"' kernel/kernel/sched/cpufreq_reflex.c || { echo "ERROR: Reflex version is not 0.4.0"; exit 1; }
+          grep -q '#define RFX_LATENCY_WEIGHT_DEF.550' kernel/kernel/sched/cpufreq_reflex.c || { echo "ERROR: Reflex latency_weight default != 550 (donor 94caf28d4c)"; exit 1; }
+          grep -q '#define CPUFREQ_VORPAL_VERSION  "2.2"' kernel/kernel/sched/cpufreq_vorpal.c || { echo "ERROR: Vorpal version is not 2.2"; exit 1; }
+          grep -q '#define KPROFILES_VERSION "6.0.0"' kernel/drivers/misc/kprofiles/version.h || { echo "ERROR: KProfiles version is not 6.0.0"; exit 1; }
+          grep -q 'cpufreq_register_governor(&reflex_gov)' kernel/kernel/sched/cpufreq_reflex.c || { echo "ERROR: reflex governor registration missing"; exit 1; }
+          grep -q 'cpufreq_register_governor(&vorpal_gov)' kernel/kernel/sched/cpufreq_vorpal.c || { echo "ERROR: vorpal governor registration missing"; exit 1; }
+          grep -q '.name\s*= "reflex"' kernel/kernel/sched/cpufreq_reflex.c || { echo "ERROR: reflex governor name missing"; exit 1; }
+          grep -q '#define CPUFREQ_VORPAL_NAME     "vorpal"' kernel/kernel/sched/cpufreq_vorpal.c || { echo "ERROR: vorpal governor name missing"; exit 1; }
+          grep -q '#ifdef CONFIG_CPU_FREQ_DEFAULT_GOV_REFLEX' kernel/kernel/sched/cpufreq_reflex.c || { echo "ERROR: reflex cpufreq_default_governor hook missing"; exit 1; }
+          # Phoenix adaptations: 1-arg boosted_cpu_util (no WALT arg),
+          # mtktscpu thermal zone, pelt decay helper.
+          grep -q 'unsigned long boosted_cpu_util(int cpu);' kernel/kernel/sched/cpufreq_reflex.c || { echo "ERROR: reflex boosted_cpu_util 1-arg decl missing"; exit 1; }
+          grep -q 'unsigned long boosted_cpu_util(int cpu);' kernel/kernel/sched/cpufreq_vorpal.c || { echo "ERROR: vorpal boosted_cpu_util 1-arg decl missing"; exit 1; }
+          ! grep -q 'boosted_cpu_util(rfx_c->cpu, NULL)' kernel/kernel/sched/cpufreq_reflex.c || { echo "ERROR: reflex still calls boosted_cpu_util with WALT NULL arg (phoenix is 1-arg)"; exit 1; }
+          ! grep -q 'boosted_cpu_util(rfx_c->cpu, NULL)' kernel/kernel/sched/cpufreq_vorpal.c || { echo "ERROR: vorpal still calls boosted_cpu_util with WALT NULL arg (phoenix is 1-arg)"; exit 1; }
+          grep -q '#define RFX_THERMAL_ZONE_DEFAULT."mtktscpu"' kernel/kernel/sched/cpufreq_vorpal.c || { echo "ERROR: vorpal thermal zone default is not mtktscpu"; exit 1; }
+          ! grep -q '#define RFX_THERMAL_ZONE_DEFAULT."cpuss-1-usr"' kernel/kernel/sched/cpufreq_vorpal.c || { echo "ERROR: vorpal thermal zone still sweet cpuss-1-usr (absent on MTK)"; exit 1; }
+          grep -q 'mtk_thermal_zone_device_register("mtktscpu"' kernel/drivers/misc/mediatek/thermal/common/thermal_zones/mtk_ts_cpu.c || { echo "ERROR: mtktscpu zone registration missing from mtk_ts_cpu.c (vorpal zone would not resolve)"; exit 1; }
+          grep -q 'u64 cpufreq_pelt_decay(u64 val, u64 delta_ns)' kernel/kernel/sched/fair.c || { echo "ERROR: cpufreq_pelt_decay missing from fair.c"; exit 1; }
+          grep -q 'return decay_load(val, delta_ns >> 20);' kernel/kernel/sched/fair.c || { echo "ERROR: cpufreq_pelt_decay body changed"; exit 1; }
+          grep -q 'extern u64 cpufreq_pelt_decay(u64 val, u64 delta_ns);' kernel/kernel/sched/sched.h || { echo "ERROR: cpufreq_pelt_decay decl missing from sched.h"; exit 1; }
+          grep -q 'int sched_setattr_nocheck(struct task_struct \*p, const struct sched_attr \*attr)' kernel/kernel/sched/core.c || { echo "ERROR: sched_setattr_nocheck missing from core.c (governor kthreads need it)"; exit 1; }
+          # Kconfig + Makefile wiring.
+          grep -q 'config CPU_FREQ_GOV_REFLEX' kernel/drivers/cpufreq/Kconfig || { echo "ERROR: CPU_FREQ_GOV_REFLEX missing from cpufreq Kconfig"; exit 1; }
+          grep -q 'config CPU_FREQ_GOV_VORPAL' kernel/drivers/cpufreq/Kconfig || { echo "ERROR: CPU_FREQ_GOV_VORPAL missing from cpufreq Kconfig"; exit 1; }
+          grep -q 'config CPU_FREQ_DEFAULT_GOV_REFLEX' kernel/drivers/cpufreq/Kconfig || { echo "ERROR: CPU_FREQ_DEFAULT_GOV_REFLEX choice entry missing"; exit 1; }
+          grep -q 'config CPU_FREQ_DEFAULT_GOV_VORPAL' kernel/drivers/cpufreq/Kconfig || { echo "ERROR: CPU_FREQ_DEFAULT_GOV_VORPAL choice entry missing"; exit 1; }
+          grep -q 'depends on CPU_FREQ && SMP && CPU_FREQ_GOV_SCHEDUTIL' kernel/drivers/cpufreq/Kconfig || { echo "ERROR: VORPAL schedutil dependency missing (wrong Kconfig block)"; exit 1; }
+          grep -q 'obj-$(CONFIG_CPU_FREQ_GOV_REFLEX) += cpufreq_reflex.o' kernel/kernel/sched/Makefile || { echo "ERROR: reflex obj wiring missing from sched Makefile"; exit 1; }
+          grep -q 'obj-$(CONFIG_CPU_FREQ_GOV_VORPAL) += cpufreq_vorpal.o' kernel/kernel/sched/Makefile || { echo "ERROR: vorpal obj wiring missing from sched Makefile"; exit 1; }
+          grep -q 'obj-$(CONFIG_CPU_FREQ_GOV_SCHEDUTIL) += cpufreq_schedutil.o' kernel/kernel/sched/Makefile || { echo "ERROR: schedutil obj wiring missing (Stage 5 governor must stay)"; exit 1; }
+          grep -q 'source "drivers/misc/kprofiles/Kconfig"' kernel/drivers/misc/Kconfig || { echo "ERROR: kprofiles Kconfig source missing from misc Kconfig"; exit 1; }
+          grep -qE 'obj-\$\(CONFIG_KPROFILES\)[[:space:]]+\+= kprofiles/' kernel/drivers/misc/Makefile || { echo "ERROR: kprofiles obj wiring missing from misc Makefile"; exit 1; }
+          grep -q 'config KPROFILES' kernel/drivers/misc/kprofiles/Kconfig || { echo "ERROR: config KPROFILES missing"; exit 1; }
+          grep -q 'config KP_DEFAULT_MODE' kernel/drivers/misc/kprofiles/Kconfig || { echo "ERROR: KP_DEFAULT_MODE missing from kprofiles Kconfig"; exit 1; }
+          grep -q 'config AUTO_KPROFILES_NONE' kernel/drivers/misc/kprofiles/Kconfig || { echo "ERROR: AUTO_KPROFILES_NONE missing from kprofiles Kconfig"; exit 1; }
+          grep -q 'obj-$(CONFIG_KPROFILES)' kernel/drivers/misc/kprofiles/Makefile || { echo "ERROR: kprofiles Makefile obj wiring missing"; exit 1; }
+          # Switch helper + KProfiles governor map.
+          grep -q 'int cpufreq_switch_governor(unsigned int cpu, const char \*governor)' kernel/drivers/cpufreq/cpufreq.c || { echo "ERROR: cpufreq_switch_governor missing from cpufreq.c"; exit 1; }
+          grep -q 'EXPORT_SYMBOL_GPL(cpufreq_switch_governor);' kernel/drivers/cpufreq/cpufreq.c || { echo "ERROR: cpufreq_switch_governor not exported"; exit 1; }
+          grep -q 'int cpufreq_switch_governor(unsigned int cpu, const char \*governor);' kernel/include/linux/cpufreq.h || { echo "ERROR: cpufreq_switch_governor decl missing from cpufreq.h"; exit 1; }
+          grep -q 'cpufreq_switch_governor(cpu, gov)' kernel/drivers/misc/kprofiles/main.c || { echo "ERROR: KProfiles does not call cpufreq_switch_governor"; exit 1; }
+          grep -q '\[1\] = "schedutil"' kernel/drivers/misc/kprofiles/main.c || { echo "ERROR: KProfiles Battery->schedutil map missing"; exit 1; }
+          grep -q '\[2\] = "vorpal"' kernel/drivers/misc/kprofiles/main.c || { echo "ERROR: KProfiles Balanced->vorpal map missing"; exit 1; }
+          grep -q '\[3\] = "reflex"' kernel/drivers/misc/kprofiles/main.c || { echo "ERROR: KProfiles Performance->reflex map missing"; exit 1; }
+          grep -q 'kobject_create_and_add("kprofiles", kernel_kobj)' kernel/drivers/misc/kprofiles/main.c || { echo "ERROR: KProfiles sysfs kobject missing (/sys/kernel/kprofiles)"; exit 1; }
+          # Defconfig: Reflex default via Kconfig choice, schedutil
+          # stays compiled (explicit now), KProfiles starts Disabled.
+          for sym in CPU_FREQ_DEFAULT_GOV_REFLEX CPU_FREQ_GOV_SCHEDUTIL CPU_FREQ_GOV_REFLEX CPU_FREQ_GOV_VORPAL KPROFILES AUTO_KPROFILES_NONE; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage10 CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          grep -q '^CONFIG_KP_DEFAULT_MODE=0$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KP_DEFAULT_MODE != 0 in defconfig (KProfiles must start Disabled)"; exit 1; }
+          ! grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: DEFAULT_GOV_SCHEDUTIL still in defconfig (Reflex must be the default)"; exit 1; }
+          ! grep -q '^CONFIG_AUTO_KPROFILES_MSM_DRM=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: AUTO_KPROFILES_MSM_DRM on (no MSM DRM on MTK)"; exit 1; }
+          ! grep -q '^CONFIG_AUTO_KPROFILES_MI_DRM=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: AUTO_KPROFILES_MI_DRM on (no mi DRM notifier on this tree)"; exit 1; }
+          # Stage 5 schedutil tuning must survive the default switch.
+          grep -q 'tunables->up_rate_limit_us = 500;' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 schedutil 500us big-cluster up-rate missing (Stage 10 must preserve it)"; exit 1; }
+          grep -q 'cpumask_test_cpu(6, policy->cpus)' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 schedutil big-cluster gate missing"; exit 1; }
+          echo "Stage 10 Governors source/wiring gates OK (donor 1137338f95 pins, Reflex 0.4.0/Vorpal 2.2/KProfiles 6.0.0, Kconfig default-governor choice, switch helper, mtktscpu zone, 1-arg boosted_cpu_util, schedutil 500us preserved)"
+
+      - name: 5. Clone FinaSU @ pin, apply 4.14 compat patch, link driver
+        run: |
+          set -eo pipefail
+          rm -rf kernel/KernelSU
+          git clone https://github.com/HIZVOICE/FinaSU.git kernel/KernelSU
+          git -C kernel/KernelSU checkout -b build "$FINASU_SHA"
+          COUNT="$(git -C kernel/KernelSU rev-list --count HEAD)"
+          echo "FinaSU commit count: $COUNT (expect $FINASU_COMMITS)"
+          [ "$COUNT" = "$FINASU_COMMITS" ] || { echo "ERROR: commit count mismatch (KSU_VERSION would not be $KSU_VERSION)"; exit 1; }
+          git -C kernel/KernelSU fetch --tags https://github.com/LyraVoid/FinaSU.git || echo "WARNING: tag fetch failed (version-full will read vunknown)"
+          # 4.14 compat patch (Voice-A v2 patch, verified unchanged on
+          # this pin: 37 files / 122 hunks, zero re-anchoring; r4
+          # reverts the r3 setresuid guard change — the dispatcher hook
+          # stays unregistered under CONFIG_KSU_SUSFS and the inline
+          # sys.c call site is the single handler entry — and adds the
+          # lazy SID re-resolve, post-fs-data crowning and NO_SU guard).
+          git -C kernel/KernelSU apply --check "$GITHUB_WORKSPACE/kernel/finasu-compat-4.14.patch"
+          git -C kernel/KernelSU apply "$GITHUB_WORKSPACE/kernel/finasu-compat-4.14.patch"
+          git -C kernel/KernelSU diff --stat | tail -3
+          grep -q 'ksu_call_orig_syscall' kernel/KernelSU/kernel/hook/syscall_hook.h || { echo "ERROR: compat helper ksu_call_orig_syscall missing after patch"; exit 1; }
+          grep -q 'sys_ni_syscall' kernel/KernelSU/kernel/hook/arm64/syscall_hook.c || { echo "ERROR: ni_syscall 4.14 lookup missing after patch"; exit 1; }
+          # r4 gates: dispatcher setresuid hook must stay unregistered
+          # under SUSFS (inline call site is the only entry), and the
+          # three r4 driver fixes must be present.
+          grep -q '#ifndef CONFIG_KSU_SUSFS' kernel/KernelSU/kernel/hook/syscall_hook_manager.c || { echo "ERROR: setresuid dispatcher guard not reverted to CONFIG_KSU_SUSFS (r4)"; exit 1; }
+          ! grep -q '#ifndef CONFIG_KSU_HOOK_SUSFS_INLINE' kernel/KernelSU/kernel/hook/syscall_hook_manager.c || { echo "ERROR: r3 guard change still present (r4 must revert it)"; exit 1; }
+          grep -q 'susfs_resolve_sid_lazy' kernel/KernelSU/kernel/selinux/selinux.c || { echo "ERROR: lazy SID re-resolve missing (r4)"; exit 1; }
+          grep -q 'track_throne(false);' kernel/KernelSU/kernel/runtime/boot_event.c || { echo "ERROR: post-fs-data crowning missing (r4)"; exit 1; }
+          grep -q 'ksu_is_manager_appid_valid()' kernel/KernelSU/kernel/hook/setuid_hook.c || { echo "ERROR: NO_SU guard missing (r4)"; exit 1; }
+          # Driver symlink (commit helper cannot write mode-120000
+          # blobs; recreate exactly as FinaSU setup.sh / Voice-A base).
+          ln -sfn ../KernelSU/kernel kernel/drivers/kernelsu
+          test -L kernel/drivers/kernelsu
+          test -f kernel/drivers/kernelsu/Kconfig
+          echo "FinaSU driver OK (pin $FINASU_SHA, count $COUNT, compat applied, symlink in place)"
+
+      - name: 6. Add swap (runner headroom, best-effort)
+        run: |
+          set -eo pipefail
+          sudo fallocate -l 10G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=10240 || true
+          sudo chmod 600 /swapfile2 || true
+          sudo mkswap /swapfile2 || true
+          sudo swapon /swapfile2 || true
+          free -h
+          swapon --show || true
+
+      - name: 7. Build Image.gz + dtbs (ZyC recipe + FinaSU preinit)
+        run: |
+          set -eo pipefail
+          cd kernel
+          export PATH="$HOME/toolchains/ZyC-clang-22.0.0/bin:$PATH"
+          export CC=clang
+          export LD=ld.lld
+          clang --version | head -1
+          mkdir -p out
+          make O=out ARCH=arm64 camellia_defconfig 2>&1 | tee "$GITHUB_WORKSPACE/defconfig.log"
+          echo "Stage 11 v2 resolved .config (KSU):"
+          grep -E '^CONFIG_(KSU|KSU_HOOK_TRACEPOINT|KSU_SUSFS|KSU_HOOK_SUSFS_INLINE|NOMOUNT|KEYS)=' out/.config || true
+          for sym in KSU KSU_HOOK_TRACEPOINT KSU_SUSFS; do
+            grep -q "^CONFIG_${sym}=y$" out/.config || { echo "ERROR: CONFIG_${sym} dropped in resolved .config (FinaSU wiring)"; exit 1; }
+          done
+          ! grep -q '^CONFIG_KSU_HOOK_SUSFS_INLINE=y$' out/.config || { echo "ERROR: CONFIG_KSU_HOOK_SUSFS_INLINE resolved on (tracepoint backend must stay)"; exit 1; }
+          echo "Stage 11 v2 FinaSU resolved-.config gates OK (KSU + HOOK_TRACEPOINT + SUSFS =y, inline backend off)"
+          echo "Stage 11 v2 resolved .config (NoMount):"
+          grep -E '^CONFIG_(NOMOUNT|KEYS|KEYS_DEBUG_PROC_KEYS|CPU_FREQ_GOV_SCHEDUTIL|CPU_FREQ_DEFAULT_GOV_REFLEX)=' out/.config || true
+          grep -q '^CONFIG_NOMOUNT=y$' out/.config || { echo "ERROR: CONFIG_NOMOUNT dropped in resolved .config (unmet dependency)"; exit 1; }
+          ! grep -q '^CONFIG_NOMOUNT=m$' out/.config || { echo "ERROR: CONFIG_NOMOUNT resolved as module (must be built-in)"; exit 1; }
+          grep -q '^CONFIG_KEYS=y$' out/.config || { echo "ERROR: CONFIG_KEYS dropped in resolved .config (keyring interface would be missing)"; exit 1; }
+          grep -q '^CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y$' out/.config || { echo "ERROR: CONFIG_CPU_FREQ_GOV_SCHEDUTIL dropped in resolved .config (Stage 10 preservation)"; exit 1; }
+          grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_REFLEX=y$' out/.config || { echo "ERROR: DEFAULT_GOV_REFLEX dropped in resolved .config (Stage 10 preservation)"; exit 1; }
+          echo "Stage 11 v2 NoMount resolved-.config gates OK (NOMOUNT=y built-in, KEYS=y, SCHEDUTIL/REFLEX preserved)"
+          # Stage 6 fail-fast gate on the resolved .config (before the
+          # long compile): proves the BBR/fq_codel choices actually
+          # resolved (the 6.6 Stage 9 choice-visibility trap) and that
+          # no NET symbol was silently dropped by an unmet dependency.
+          echo "Stage 6 resolved .config (NET):"
+          grep -E '^CONFIG_(DEFAULT_TCP_CONG|DEFAULT_NET_SCH|IP_SET_MAX|TCP_CONG_BBR|DEFAULT_BBR|NET_SCH_FQ_CODEL|DEFAULT_FQ_CODEL|NF_TABLES)=' out/.config || true
+          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"$' out/.config || { echo "ERROR: DEFAULT_TCP_CONG is not bbr in resolved .config (BBR choice did not resolve)"; exit 1; }
+          grep -q '^CONFIG_DEFAULT_NET_SCH="fq_codel"$' out/.config || { echo "ERROR: DEFAULT_NET_SCH is not fq_codel in resolved .config (fq_codel choice did not resolve)"; exit 1; }
+          grep -q '^CONFIG_IP_SET_MAX=65534$' out/.config || { echo "ERROR: IP_SET_MAX != 65534 in resolved .config"; exit 1; }
+          for sym in TCP_CONG_ADVANCED TCP_CONG_CUBIC TCP_CONG_BBR DEFAULT_BBR NET_SCHED NET_SCH_FQ NET_SCH_FQ_CODEL \
+                     NET_SCH_DEFAULT DEFAULT_FQ_CODEL IPV6 NETFILTER NETFILTER_ADVANCED NF_CONNTRACK NF_CONNTRACK_IPV4 \
+                     NF_CONNTRACK_IPV6 NF_NAT_IPV4 NF_NAT_IPV6 NETFILTER_XTABLES IP_NF_IPTABLES IP6_NF_IPTABLES \
+                     NETFILTER_NETLINK_QUEUE IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
+                     IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP IP_SET_HASH_IPPORTNET \
+                     IP_SET_HASH_IPMAC IP_SET_HASH_MAC IP_SET_HASH_NETPORTNET IP_SET_HASH_NET IP_SET_HASH_NETNET \
+                     IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE IP_SET_LIST_SET NETFILTER_XT_SET NF_TABLES NF_TABLES_IPV4 \
+                     NF_TABLES_IPV6 NF_TABLES_INET NF_TABLES_ARP NF_TABLES_BRIDGE NF_TABLES_NETDEV NFT_EXTHDR NFT_META \
+                     NFT_RT NFT_NUMGEN NFT_CT NFT_SET_RBTREE NFT_SET_HASH NFT_SET_BITMAP NFT_COUNTER NFT_LOG NFT_LIMIT \
+                     NFT_MASQ NFT_REDIR NFT_NAT NFT_OBJREF NFT_QUEUE NFT_QUOTA NFT_REJECT NFT_COMPAT NFT_HASH \
+                     NFT_FIB_INET NFT_SOCKET NFT_DUP_NETDEV NFT_FWD_NETDEV NFT_FIB_NETDEV NFT_CHAIN_ROUTE_IPV4 \
+                     NFT_CHAIN_ROUTE_IPV6 NFT_CHAIN_NAT_IPV4 NFT_CHAIN_NAT_IPV6 NFT_MASQ_IPV4 NFT_MASQ_IPV6 \
+                     NFT_REDIR_IPV4 NFT_REDIR_IPV6 NFT_DUP_IPV4 NFT_DUP_IPV6 NFT_FIB_IPV4 NFT_FIB_IPV6 NFT_BRIDGE_META \
+                     NFT_BRIDGE_REJECT; do
+            grep -q "^CONFIG_${sym}=y$" out/.config || { echo "ERROR: Stage6 CONFIG_${sym} dropped in resolved .config (unmet dependency)"; exit 1; }
+          done
+          for sym in NF_NAT NFT_FIB NFT_REJECT_IPV4 NFT_REJECT_IPV6 NFT_REJECT_INET NF_DUP_NETDEV NETFILTER_NETLINK; do
+            grep -q "^CONFIG_${sym}=y$" out/.config || { echo "ERROR: Stage6 derived CONFIG_${sym} not =y in resolved .config"; exit 1; }
+          done
+          echo "Stage 6 NET resolved-.config gates OK (DEFAULT_TCP_CONG=bbr, DEFAULT_NET_SCH=fq_codel, IP_SET_MAX=65534, all NET + derived symbols =y)"
+          echo "Stage 7 resolved .config (KSM/WQ):"
+          grep -E '^CONFIG_(KSM|WQ_POWER_EFFICIENT_DEFAULT|JUMP_LABEL)=' out/.config || true
+          grep -q '^CONFIG_KSM=y$' out/.config || { echo "ERROR: CONFIG_KSM dropped in resolved .config (unmet dependency)"; exit 1; }
+          grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' out/.config || { echo "ERROR: CONFIG_WQ_POWER_EFFICIENT_DEFAULT dropped in resolved .config"; exit 1; }
+          grep -q '^CONFIG_JUMP_LABEL=y$' out/.config || { echo "ERROR: CONFIG_JUMP_LABEL dropped in resolved .config (HAVE_ARCH_JUMP_LABEL unmet?)"; exit 1; }
+          echo "Stage 7 KSM+WQ resolved-.config gates OK (KSM=y, WQ_POWER_EFFICIENT_DEFAULT=y, JUMP_LABEL=y)"
+          echo "Stage 8 resolved .config (PSTORE):"
+          grep -E '^CONFIG_(PSTORE|PSTORE_RAM|PSTORE_CONSOLE|PSTORE_PMSG|PSTORE_FTRACE)=' out/.config || true
+          for sym in PSTORE PSTORE_RAM PSTORE_CONSOLE PSTORE_PMSG; do
+            grep -q "^CONFIG_${sym}=y$" out/.config || { echo "ERROR: CONFIG_${sym} dropped in resolved .config (unmet dependency)"; exit 1; }
+          done
+          echo "Stage 8 ramoops resolved-.config gates OK (PSTORE/PSTORE_RAM/PSTORE_CONSOLE/PSTORE_PMSG =y)"
+          echo "Stage 9 resolved .config (Re-Kernel):"
+          grep -E '^CONFIG_(REKERNEL|REKERNEL_NETWORK|REKERNEL_LEGACY_NETLINK|ANDROID_BINDER_IPC|CGROUPS|TRACEPOINTS)=' out/.config || true
+          grep -q '^CONFIG_REKERNEL=y$' out/.config || { echo "ERROR: CONFIG_REKERNEL dropped in resolved .config (ANDROID_BINDER_IPC/NET dependency unmet)"; exit 1; }
+          grep -q '^CONFIG_ANDROID_BINDER_IPC=y$' out/.config || { echo "ERROR: CONFIG_ANDROID_BINDER_IPC not =y in resolved .config (Re-Kernel binder hooks need binder built-in)"; exit 1; }
+          grep -q '^CONFIG_CGROUPS=y$' out/.config || { echo "ERROR: CONFIG_CGROUPS not =y in resolved .config (freeze-state helpers need it)"; exit 1; }
+          grep -q '^CONFIG_TRACEPOINTS=y$' out/.config || { echo "ERROR: CONFIG_TRACEPOINTS not =y in resolved .config (binder cleanup tracepoints need it)"; exit 1; }
+          ! grep -q '^CONFIG_REKERNEL_NETWORK=y$' out/.config || { echo "ERROR: REKERNEL_NETWORK resolved on (must stay off)"; exit 1; }
+          ! grep -q '^CONFIG_REKERNEL_LEGACY_NETLINK=y$' out/.config || { echo "ERROR: REKERNEL_LEGACY_NETLINK resolved on (must stay off)"; exit 1; }
+          echo "Stage 9 Re-Kernel resolved-.config gates OK (REKERNEL=y built-in, binder/cgroups/tracepoints on, NETWORK/LEGACY off; genetlink is obj-y, gated by object in step 8)"
+          echo "Stage 10 resolved .config (Governors):"
+          grep -E '^CONFIG_(CPU_FREQ_DEFAULT_GOV_REFLEX|CPU_FREQ_DEFAULT_GOV_SCHEDUTIL|CPU_FREQ_GOV_REFLEX|CPU_FREQ_GOV_VORPAL|CPU_FREQ_GOV_SCHEDUTIL|CPU_FREQ_GOV_ATTR_SET|KPROFILES|KP_DEFAULT_MODE|AUTO_KPROFILES_NONE|AUTO_KPROFILES)=' out/.config || true
+          grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_REFLEX=y$' out/.config || { echo "ERROR: DEFAULT_GOV_REFLEX did not resolve in .config (choice trap)"; exit 1; }
+          ! grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y$' out/.config || { echo "ERROR: DEFAULT_GOV_SCHEDUTIL resolved on (Reflex must be default)"; exit 1; }
+          for sym in CPU_FREQ_GOV_REFLEX CPU_FREQ_GOV_VORPAL CPU_FREQ_GOV_SCHEDUTIL CPU_FREQ_GOV_ATTR_SET IRQ_WORK KPROFILES AUTO_KPROFILES_NONE; do
+            grep -q "^CONFIG_${sym}=y$" out/.config || { echo "ERROR: Stage10 CONFIG_${sym} dropped in resolved .config (unmet dependency)"; exit 1; }
+          done
+          grep -q '^CONFIG_KP_DEFAULT_MODE=0$' out/.config || { echo "ERROR: KP_DEFAULT_MODE != 0 in resolved .config"; exit 1; }
+          ! grep -q '^CONFIG_AUTO_KPROFILES=y$' out/.config || { echo "ERROR: AUTO_KPROFILES resolved on (must stay NONE on MTK)"; exit 1; }
+          echo "Stage 10 Governors resolved-.config gates OK (DEFAULT_GOV_REFLEX=y, REFLEX/VORPAL/SCHEDUTIL/KPROFILES =y, KP_DEFAULT_MODE=0, AUTO_KPROFILES_NONE=y)"
+          echo "Stage 12 resolved .config (BBG/LSM):"
+          grep -E '^CONFIG_(BBG|BBG_BLOCK_BOOT|BBG_BLOCK_RECOVERY|SECURITY|SECURITY_SELINUX|LSM)=' out/.config || true
+          grep -q '^CONFIG_BBG=y$' out/.config || { echo "ERROR: CONFIG_BBG dropped in resolved .config (SECURITY dependency unmet)"; exit 1; }
+          ! grep -q '^CONFIG_BBG_BLOCK_BOOT=y$' out/.config || { echo "ERROR: BBG_BLOCK_BOOT resolved on (boot flashing from Android must stay possible)"; exit 1; }
+          ! grep -q '^CONFIG_BBG_BLOCK_RECOVERY=y$' out/.config || { echo "ERROR: BBG_BLOCK_RECOVERY resolved on (must stay off)"; exit 1; }
+          grep -q '^CONFIG_SECURITY=y$' out/.config || { echo "ERROR: CONFIG_SECURITY not =y in resolved .config (LSM framework off)"; exit 1; }
+          grep -q '^CONFIG_SECURITY_SELINUX=y$' out/.config || { echo "ERROR: CONFIG_SECURITY_SELINUX not =y in resolved .config (BBG marking needs SELinux SIDs; FinaSU needs SELinux)"; exit 1; }
+          grep -q '^CONFIG_LSM="lockdown,yama,loadpin,safesetid,integrity,selinux,baseband_guard,smack,tomoyo,apparmor,bpf"$' out/.config || { echo "ERROR: CONFIG_LSM is not the Stage 12 string (baseband_guard must sit immediately after selinux)"; exit 1; }
+          echo "Stage 12 BBG resolved-.config gates OK (BBG=y, BLOCK_BOOT/RECOVERY off, SECURITY_SELINUX=y, CONFIG_LSM has selinux,baseband_guard)"
+          echo "Stage 13 resolved .config (BTF):"
+          grep -E '^CONFIG_(DEBUG_KERNEL|DEBUG_INFO|DEBUG_INFO_DWARF4|DEBUG_INFO_BTF|DEBUG_INFO_REDUCED|DEBUG_INFO_SPLIT|BPF_SYSCALL|BPF_LSM)=' out/.config || true
+          for sym in DEBUG_KERNEL DEBUG_INFO DEBUG_INFO_DWARF4 DEBUG_INFO_BTF BPF_SYSCALL; do
+            grep -q "^CONFIG_${sym}=y$" out/.config || { echo "ERROR: Stage13 CONFIG_${sym} dropped in resolved .config (unmet dependency)"; exit 1; }
+          done
+          ! grep -q '^CONFIG_DEBUG_INFO_REDUCED=y$' out/.config || { echo "ERROR: DEBUG_INFO_REDUCED resolved on (pahole needs full struct DWARF)"; exit 1; }
+          ! grep -q '^CONFIG_DEBUG_INFO_SPLIT=y$' out/.config || { echo "ERROR: DEBUG_INFO_SPLIT resolved on (split DWARF hides type info from pahole)"; exit 1; }
+          ! grep -q '^CONFIG_COMPILE_TEST=y$' out/.config || { echo "ERROR: COMPILE_TEST on (blocks DEBUG_INFO)"; exit 1; }
+          ! grep -q '^CONFIG_DEBUG_OBJECTS=y$' out/.config || { echo "ERROR: DEBUG_OBJECTS resolved on (DEBUG_KERNEL side effect; must stay off)"; exit 1; }
+          ! grep -q '^CONFIG_KASAN=y$' out/.config || { echo "ERROR: KASAN resolved on (must stay off)"; exit 1; }
+          pahole --version
+          echo "Stage 13 BTF resolved-.config gates OK (DEBUG_KERNEL/DEBUG_INFO/DWARF4/BTF =y, REDUCED/SPLIT/COMPILE_TEST off, BPF_SYSCALL=y, no DEBUG_OBJECTS/KASAN side effects, pahole $(pahole --version))"
+
+          # FinaSU preinit needs installed UAPI headers (Stage 2 r4
+          # recipe); KSU_REQUIRE_PREINIT=1 makes a missing header dir
+          # a hard error, so a green build proves preinit is on.
+          make O=out ARCH=arm64 headers_install 2>&1 | tee "$GITHUB_WORKSPACE/headers_install.log"
+          test -f out/usr/include/linux/unistd.h || { echo "ERROR: headers_install did not produce out/usr/include/linux/unistd.h"; exit 1; }
+          make -j"$(nproc --all)" O=out \
+            ARCH=arm64 \
+            CC="clang" \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            KCFLAGS="-Wno-error=default-const-init-var-unsafe" \
+            KSU_REQUIRE_PREINIT=1 \
+            KSU_EXPECTED_SIZE2="$KSU_EXPECTED_SIZE2" \
+            KSU_EXPECTED_HASH2="$KSU_EXPECTED_HASH2" \
+            KSU_SECOND_SIGNATURE_RELEASE=1 \
+            Image.gz dtbs mediatek/mt6833.dtb 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          ls -lh out/arch/arm64/boot/Image.gz
+          find out/arch/arm64/boot -name '*.dtb' | head -5 || true
+
+      - name: 8. VERIFY (post-build) — gate, stops the job before packaging on any failure
+        run: |
+          set -eo pipefail
+          grep -F "drivers/rekernel/rekernel_binder.o" build.log || { echo "ERROR: rekernel_binder.o not in build log (Re-Kernel did not compile)"; exit 1; }
+          grep -F "KernelSU version: $KSU_VERSION" build.log || { echo "ERROR: Kbuild did not report KernelSU version $KSU_VERSION (FinaSU 33174)"; exit 1; }
+          ! grep -F "SukiSU-Ultra version" build.log || { echo "ERROR: SukiSU version banner in build log (wrong driver built)"; exit 1; }
+          grep -F "preinit/preinit.o" build.log || { echo "ERROR: preinit.o not in build log (preinit is off — headers_install did not take)"; exit 1; }
+          grep -F "preinit/blob.o" build.log || { echo "ERROR: blob.o not in build log (preinit is off)"; exit 1; }
+          echo "built .config eBPF symbols:"
+          grep -E '^#? ?CONFIG_(BPF|BPF_SYSCALL|CGROUP_BPF|BPF_JIT|BPF_JIT_ALWAYS_ON|BPF_EVENTS|NET_CLS_BPF|NET_ACT_BPF|LWTUNNEL|LWTUNNEL_BPF|NETFILTER_XT_MATCH_BPF|INET_DIAG|INET_TCP_DIAG|INET_UDP_DIAG|SOCK_CGROUP_DATA)[= ]' kernel/out/.config || true
+          for sym in BPF BPF_SYSCALL CGROUP_BPF BPF_JIT BPF_EVENTS \
+                     NET_CLS_BPF NET_ACT_BPF LWTUNNEL LWTUNNEL_BPF NETFILTER_XT_MATCH_BPF \
+                     INET_DIAG INET_TCP_DIAG INET_UDP_DIAG SOCK_CGROUP_DATA; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          ! grep -q '^# CONFIG_BPF_JIT_ALWAYS_ON is not set$' kernel/out/.config || { echo "ERROR: CONFIG_BPF_JIT_ALWAYS_ON explicitly off in built .config"; exit 1; }
+          grep -q '^CONFIG_TOUCHSCREEN_FTS=y$' kernel/out/.config || { echo "ERROR: CONFIG_TOUCHSCREEN_FTS off in built .config"; exit 1; }
+          echo ".config phoenix gates OK (eBPF set, FTS8722 on)"
+          # FinaSU + SUSFS gates (SUSFS stays live; tracepoint backend).
+          for sym in KSU KSU_HOOK_TRACEPOINT EXT4_FS OVERLAY_FS KALLSYMS_ALL KPROBES \
+                     KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
+                     KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                     KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          ! grep -q '^CONFIG_KSU_HOOK_SUSFS_INLINE=y$' kernel/out/.config || { echo "ERROR: CONFIG_KSU_HOOK_SUSFS_INLINE is on (tracepoint backend must stay)"; exit 1; }
+          ! grep -q '^CONFIG_KPM=y$' kernel/out/.config || { echo "ERROR: CONFIG_KPM is on (must stay off)"; exit 1; }
+          echo ".config FinaSU/SUSFS gates OK (KSU 33174, tracepoint backend, SUSFS + 9 sub-options)"
+          # Stage 5 preservation, post-build (mirrors phoenix-stage5.yml gates).
+          for sym in CRYPTO_ZSTD IOSCHED_BFQ BFQ_GROUP_IOSCHED; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage5 CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          grep -q 'elevator_get(q, "bfq", false)' kernel/block/elevator.c || { echo "ERROR: Stage5 BFQ mq default missing in elevator.c"; exit 1; }
+          grep -q 'default_compressor = "lz4"' kernel/drivers/block/zram/zram_drv.c || { echo "ERROR: Stage5 zram default compressor is not lz4"; exit 1; }
+          grep -q 'int vm_swappiness = 100;' kernel/mm/vmscan.c || { echo "ERROR: Stage5 vm_swappiness default != 100"; exit 1; }
+          grep -q 'tunables->up_rate_limit_us = 500;' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 Gaming schedutil default missing post-build"; exit 1; }
+          grep -q '#define DEFAULT_DVFS_MARGIN 150' kernel/drivers/misc/mediatek/gpu/ged/src/ged_dvfs.c || { echo "ERROR: Stage5 Gaming GED margin missing post-build"; exit 1; }
+          grep -q 'TZCPU_INITCFG_TRIP_1_TEMP.*(68000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/tzcpu_initcfg.h || { echo "ERROR: Stage5 Gaming thermal trip missing post-build"; exit 1; }
+          echo ".config Stage 5 RAM+Gaming gates OK"
+          # Stage 5 fast-charge pack gates (built outputs, mirroring
+          # phoenix-stage5.yml @ a9bb2801): charger stack compiled in,
+          # driver clamp symbol present in the built objects (Image.gz
+          # carries the clamps; Stage 8 also flashes the built dtb via
+          # dtb.img in step 9, whose DT values agree with the clamps).
+          for sym in MTK_CHARGER MT6360_PMU_CHARGER MTK_SOFT_HVDCP_2; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          test -f kernel/out/drivers/power/supply/mediatek/charger/mtk_charger.o || { echo "ERROR: mtk_charger.o missing from build output"; exit 1; }
+          grep -aq 's5_charge_cc_cap_ua' kernel/out/drivers/power/supply/mediatek/charger/mtk_charger.o || { echo "ERROR: s5_charge_cc_cap_ua not in built mtk_charger.o"; exit 1; }
+          grep -aq 's5_charge_cc_cap_ua' kernel/out/drivers/power/supply/mediatek/charger/mtk_switch_charging2.o || { echo "ERROR: s5_charge_cc_cap_ua not referenced by built mtk_switch_charging2.o"; exit 1; }
+          grep -q 'sw_jeita->cc = s5_charge_cc_cap_ua(info)' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: JEITA cc clamp missing post-build"; exit 1; }
+          grep -q 'ac_charger_current = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: built tree ac_charger_current != 2500000"; exit 1; }
+          test -f kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb || ls kernel/out/arch/arm64/boot/dts/mediatek/ || { echo "ERROR: no dtb output"; exit 1; }
+          echo "Stage 5 fast-charge gates OK (charger stack on, clamp symbol in built objects, dtb built; Stage 8 flashes it as dtb.img)"
+          # Stage 6 NET pack gates (post-build, built .config + objects).
+          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"$' kernel/out/.config || { echo "ERROR: DEFAULT_TCP_CONG is not bbr in built .config"; exit 1; }
+          grep -q '^CONFIG_DEFAULT_NET_SCH="fq_codel"$' kernel/out/.config || { echo "ERROR: DEFAULT_NET_SCH is not fq_codel in built .config"; exit 1; }
+          grep -q '^CONFIG_IP_SET_MAX=65534$' kernel/out/.config || { echo "ERROR: IP_SET_MAX != 65534 in built .config"; exit 1; }
+          for sym in TCP_CONG_ADVANCED TCP_CONG_CUBIC TCP_CONG_BBR DEFAULT_BBR NET_SCHED NET_SCH_FQ NET_SCH_FQ_CODEL \
+                     NET_SCH_DEFAULT DEFAULT_FQ_CODEL IPV6 NETFILTER NETFILTER_ADVANCED NF_CONNTRACK NF_CONNTRACK_IPV4 \
+                     NF_CONNTRACK_IPV6 NF_NAT_IPV4 NF_NAT_IPV6 NETFILTER_XTABLES IP_NF_IPTABLES IP6_NF_IPTABLES \
+                     NETFILTER_NETLINK_QUEUE IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
+                     IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP IP_SET_HASH_IPPORTNET \
+                     IP_SET_HASH_IPMAC IP_SET_HASH_MAC IP_SET_HASH_NETPORTNET IP_SET_HASH_NET IP_SET_HASH_NETNET \
+                     IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE IP_SET_LIST_SET NETFILTER_XT_SET NF_TABLES NF_TABLES_IPV4 \
+                     NF_TABLES_IPV6 NF_TABLES_INET NF_TABLES_ARP NF_TABLES_BRIDGE NF_TABLES_NETDEV NFT_EXTHDR NFT_META \
+                     NFT_RT NFT_NUMGEN NFT_CT NFT_SET_RBTREE NFT_SET_HASH NFT_SET_BITMAP NFT_COUNTER NFT_LOG NFT_LIMIT \
+                     NFT_MASQ NFT_REDIR NFT_NAT NFT_OBJREF NFT_QUEUE NFT_QUOTA NFT_REJECT NFT_COMPAT NFT_HASH \
+                     NFT_FIB_INET NFT_SOCKET NFT_DUP_NETDEV NFT_FWD_NETDEV NFT_FIB_NETDEV NFT_CHAIN_ROUTE_IPV4 \
+                     NFT_CHAIN_ROUTE_IPV6 NFT_CHAIN_NAT_IPV4 NFT_CHAIN_NAT_IPV6 NFT_MASQ_IPV4 NFT_MASQ_IPV6 \
+                     NFT_REDIR_IPV4 NFT_REDIR_IPV6 NFT_DUP_IPV4 NFT_DUP_IPV6 NFT_FIB_IPV4 NFT_FIB_IPV6 NFT_BRIDGE_META \
+                     NFT_BRIDGE_REJECT; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage6 CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          for sym in NF_NAT NFT_FIB NFT_REJECT_IPV4 NFT_REJECT_IPV6 NFT_REJECT_INET NF_DUP_NETDEV NETFILTER_NETLINK; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage6 derived CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          test -f kernel/out/net/ipv4/tcp_bbr.o || { echo "ERROR: tcp_bbr.o missing from build output"; exit 1; }
+          test -f kernel/out/net/sched/sch_fq_codel.o || { echo "ERROR: sch_fq_codel.o missing from build output"; exit 1; }
+          test -f kernel/out/net/sched/sch_fq.o || { echo "ERROR: sch_fq.o missing from build output"; exit 1; }
+          test -f kernel/out/net/netfilter/ipset/ip_set.o || { echo "ERROR: ip_set.o missing from build output"; exit 1; }
+          test -f kernel/out/net/netfilter/nf_tables.o || { echo "ERROR: nf_tables.o missing from build output"; exit 1; }
+          echo ".config Stage 6 NET gates OK (BBR default, fq_codel default, IPSet MAX 65534, nftables on; tcp_bbr/sch_fq_codel/sch_fq/ip_set/nf_tables objects built)"
+          # Stage 7 KSM + WQ gates (post-build, built .config + objects).
+          grep -q '^CONFIG_KSM=y$' kernel/out/.config || { echo "ERROR: CONFIG_KSM off in built .config"; exit 1; }
+          grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' kernel/out/.config || { echo "ERROR: CONFIG_WQ_POWER_EFFICIENT_DEFAULT off in built .config"; exit 1; }
+          grep -q '^CONFIG_JUMP_LABEL=y$' kernel/out/.config || { echo "ERROR: CONFIG_JUMP_LABEL off in built .config"; exit 1; }
+          test -f kernel/out/mm/ksm.o || { echo "ERROR: ksm.o missing from build output (KSM did not build)"; exit 1; }
+          grep -aq 'ksm' kernel/out/mm/ksm.o || { echo "ERROR: ksm.o carries no ksm strings"; exit 1; }
+          test -f kernel/out/kernel/jump_label.o || { echo "ERROR: jump_label.o missing from build output"; exit 1; }
+          test -f kernel/out/arch/arm64/kernel/jump_label.o || { echo "ERROR: arch/arm64/kernel/jump_label.o missing (arm64 jump-label transform not built)"; exit 1; }
+          grep -aq 'system_power_efficient_wq' kernel/out/kernel/jump_label.o || { echo "ERROR: jump_label.o does not reference system_power_efficient_wq (1-liner did not compile in)"; exit 1; }
+          grep -q 'queue_delayed_work(system_power_efficient_wq, work, rate_limit)' kernel/kernel/jump_label.c || { echo "ERROR: jump_label.c 1-liner missing post-build"; exit 1; }
+          grep -q 'static unsigned long ksm_run = KSM_RUN_STOP;' kernel/mm/ksm.c || { echo "ERROR: KSM runtime-off initialiser missing post-build"; exit 1; }
+          echo ".config Stage 7 KSM+WQ gates OK (KSM=y + ksm.o built, WQ_POWER_EFFICIENT_DEFAULT=y, JUMP_LABEL=y, jump_label.o + arch jump_label.o built, jump_label.o references system_power_efficient_wq)"
+          # Stage 8 ramoops gates (post-build: built .config, ram.o,
+          # and the built DTB decompiled — the delivery proof starts
+          # here and is repeated on the packaged dtb.img in step 9).
+          for sym in PSTORE PSTORE_RAM PSTORE_CONSOLE PSTORE_PMSG; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          test -f kernel/out/fs/pstore/ram.o || { echo "ERROR: fs/pstore/ram.o missing from build output (ramoops driver did not build)"; exit 1; }
+          grep -aq 'ramoops' kernel/out/fs/pstore/ram.o || { echo "ERROR: ram.o carries no ramoops strings"; exit 1; }
+          DTB=kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb
+          test -f "$DTB" || { echo "ERROR: mt6833.dtb missing from build output"; exit 1; }
+          python3 - <<'PYEOF'
+          data = open("kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb", "rb").read()
+          print(f"mt6833.dtb size: {len(data)} bytes")
+          assert data[:4] == b"\xd0\x0d\xfe\xed", "mt6833.dtb magic mismatch (not an FDT)"
+          assert len(data) > 50000, "mt6833.dtb suspiciously small"
+          assert b"ramoops" in data, "ramoops string not in built dtb"
+          assert b"__symbols__" in data, "__symbols__ missing from dtb (LK dtbo overlay merge would fail)"
+          assert b"reserved-memory" in data, "reserved-memory node missing from dtb"
+          print("Stage 8 dtb binary gates OK (FDT magic, ramoops + __symbols__ + reserved-memory present)")
+          PYEOF
+          DTC=kernel/out/scripts/dtc/dtc
+          test -x "$DTC" || { echo "ERROR: built dtc missing at $DTC"; exit 1; }
+          "$DTC" -I dtb -O dts -o dtb-decompiled.dts "$DTB"
+          # Numeric parse of the ramoops node (dtc cell formatting
+          # varies by version: this tree's dtc prints <0x0 ...>, not
+          # <0x00 ...> — run 48488019892 proved the exact-string form
+          # brittle while the dtb content was correct).
+          python3 - <<'PYEOF'
+          import re
+          s = open("dtb-decompiled.dts").read()
+          m = re.search(r"ramoops@60000000 \{(.*?)\n\t*\};", s, re.S)
+          assert m, "decompiled dtb has no ramoops@60000000 node"
+          node = m.group(1)
+          print("ramoops node from built dtb:", node.strip())
+          assert 'compatible = "ramoops"' in node, "ramoops compatible missing in decompiled dtb"
+          assert "no-map;" in node, "ramoops no-map missing in decompiled dtb"
+          def cells(prop):
+              mm = re.search(re.escape(prop) + r" = <([^>]+)>;", node)
+              assert mm, f"{prop} missing in ramoops node"
+              return [int(x, 0) for x in mm.group(1).split()]
+          assert cells("reg") == [0, 0x60000000, 0, 0x100000], f"ramoops reg mismatch: {cells('reg')}"
+          assert cells("record-size") == [0x20000], "record-size mismatch"
+          assert cells("console-size") == [0x20000], "console-size mismatch"
+          assert cells("pmsg-size") == [0x20000], "pmsg-size mismatch"
+          assert cells("ftrace-size") == [0], "ftrace-size mismatch"
+          assert cells("ecc-size") == [16], "ecc-size mismatch"
+          assert "__symbols__" in s, "decompiled dtb has no __symbols__ (dtbo merge would fail)"
+          print("Stage 8 decompiled-dtb numeric gates OK (reg 0x60000000+0x100000, record/console/pmsg 0x20000, ftrace 0, ecc 16, __symbols__)")
+          PYEOF
+          echo "Stage 8 ramoops dtb gates OK (ram.o built, dtb decompiles with ramoops@60000000 1MB + __symbols__)"
+          # Symbol-level proof the ramoops driver + pstore console/pmsg
+          # paths linked into vmlinux (System.map carries statics).
+          test -f kernel/out/System.map || { echo "ERROR: System.map missing from build output"; exit 1; }
+          # Accept any surviving symbol per path: small statics like
+          # pstore_register_console (a one-line register_console call
+          # in fs/pstore/platform.c) inline away under clang (run
+          # 48492498564), while the pstore_console struct and its
+          # write callback are address-taken and always survive.
+          python3 - <<'PYEOF'
+          syms = set()
+          for line in open("kernel/out/System.map"):
+              parts = line.split()
+              if len(parts) >= 3:
+                  syms.add(parts[2].split(".")[0])
+          def need(label, names):
+              hit = [n for n in names if n in syms]
+              assert hit, f"{label}: none of {names} in System.map"
+              print(f"{label}: {hit}")
+          need("ramoops driver", ["ramoops_probe"])
+          need("persistent RAM core", ["persistent_ram_new"])
+          need("pstore console path", ["pstore_register_console", "pstore_console", "pstore_simp_console_write"])
+          need("pstore pmsg path", ["pstore_register_pmsg", "pstore_pmsg_write"])
+          print("Stage 8 symbol gates OK (ramoops + persistent_ram + pstore console/pmsg paths linked)")
+          PYEOF
+          # Stage 9 Re-Kernel gates (post-build: built .config,
+          # objects, hook call-site references, System.map symbols;
+          # image strings in the image check below).
+          grep -q '^CONFIG_REKERNEL=y$' kernel/out/.config || { echo "ERROR: CONFIG_REKERNEL off in built .config"; exit 1; }
+          grep -q '^CONFIG_ANDROID_BINDER_IPC=y$' kernel/out/.config || { echo "ERROR: CONFIG_ANDROID_BINDER_IPC off in built .config"; exit 1; }
+          for o in rekernel_main rekernel_netlink rekernel_binder rekernel_signal rekernel_netfilter; do
+            test -f "kernel/out/drivers/rekernel/$o.o" || { echo "ERROR: $o.o missing from build output"; exit 1; }
+          done
+          test -f kernel/out/drivers/rekernel/rekernel.o || { echo "ERROR: composite rekernel.o missing from build output"; exit 1; }
+          test -f kernel/out/net/netlink/genetlink.o || { echo "ERROR: genetlink.o missing from build output (genl transport did not build)"; exit 1; }
+          grep -aq 'Thank you for choosing Re:Kernel' kernel/out/drivers/rekernel/rekernel_main.o || { echo "ERROR: rekernel_main.o carries no Re-Kernel banner"; exit 1; }
+          grep -aq 'free_buffer_full' kernel/out/drivers/rekernel/rekernel_binder.o || { echo "ERROR: rekernel_binder.o carries no binder event strings"; exit 1; }
+          grep -aq 'type=Signal' kernel/out/drivers/rekernel/rekernel_signal.o || { echo "ERROR: rekernel_signal.o carries no signal event strings"; exit 1; }
+          grep -aq 'type=Network' kernel/out/drivers/rekernel/rekernel_netfilter.o || { echo "ERROR: rekernel_netfilter.o carries no network event strings"; exit 1; }
+          grep -aq 'rekernel_binder_trans_hook' kernel/out/drivers/android/binder.o || { echo "ERROR: binder.o does not reference rekernel_binder_trans_hook (call site did not compile in)"; exit 1; }
+          grep -aq 'rekernel_binder_alloc_hook' kernel/out/drivers/android/binder_alloc.o || { echo "ERROR: binder_alloc.o does not reference rekernel_binder_alloc_hook"; exit 1; }
+          grep -aq 'rekernel_signal_hook' kernel/out/kernel/signal.o || { echo "ERROR: signal.o does not reference rekernel_signal_hook"; exit 1; }
+          python3 - <<'PYEOF'
+          syms = set()
+          for line in open("kernel/out/System.map"):
+              parts = line.split()
+              if len(parts) >= 3:
+                  syms.add(parts[2].split(".")[0])
+          def need(label, names):
+              hit = [n for n in names if n in syms]
+              assert hit, f"{label}: none of {names} in System.map"
+              print(f"{label}: {hit}")
+          need("rekernel init", ["start_rekernel", "rekernel_netlink_start"])
+          need("rekernel binder hooks", ["rekernel_binder_trans_hook", "rekernel_binder_reply_hook"])
+          need("rekernel alloc hook", ["rekernel_binder_alloc_hook"])
+          need("rekernel signal hook", ["rekernel_signal_hook"])
+          need("rekernel genl transport", ["sendMessage", "rekernel_netlink_start"])
+          need("rekernel binder cleanup", ["register_binder_cleanup", "binder_cleanup_worker"])
+          need("binder dec_tmpref extern", ["binder_proc_dec_tmpref"])
+          print("Stage 9 symbol gates OK (Re-Kernel init/hooks/transport/cleanup linked)")
+          PYEOF
+          echo ".config Stage 9 Re-Kernel gates OK (REKERNEL=y built-in, 5 objects + composite built, hook call sites compiled in)"
+          # Stage 10 Governors gates (post-build: built .config,
+          # governor + kprofiles objects, System.map symbols;
+          # image strings in the image check below).
+          grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_REFLEX=y$' kernel/out/.config || { echo "ERROR: DEFAULT_GOV_REFLEX off in built .config"; exit 1; }
+          ! grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y$' kernel/out/.config || { echo "ERROR: DEFAULT_GOV_SCHEDUTIL on in built .config"; exit 1; }
+          for sym in CPU_FREQ_GOV_REFLEX CPU_FREQ_GOV_VORPAL CPU_FREQ_GOV_SCHEDUTIL CPU_FREQ_GOV_ATTR_SET KPROFILES AUTO_KPROFILES_NONE; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage10 CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          grep -q '^CONFIG_KP_DEFAULT_MODE=0$' kernel/out/.config || { echo "ERROR: KP_DEFAULT_MODE != 0 in built .config"; exit 1; }
+          test -f kernel/out/kernel/sched/cpufreq_reflex.o || { echo "ERROR: cpufreq_reflex.o missing from build output"; exit 1; }
+          test -f kernel/out/kernel/sched/cpufreq_vorpal.o || { echo "ERROR: cpufreq_vorpal.o missing from build output"; exit 1; }
+          test -f kernel/out/kernel/sched/cpufreq_schedutil.o || { echo "ERROR: cpufreq_schedutil.o missing (schedutil must stay compiled)"; exit 1; }
+          test -f kernel/out/drivers/misc/kprofiles/main.o || { echo "ERROR: kprofiles main.o missing from build output"; exit 1; }
+          test -f kernel/out/drivers/misc/kprofiles/kprofiles.o || { echo "ERROR: composite kprofiles.o missing from build output"; exit 1; }
+          grep -aq 'latency_weight' kernel/out/kernel/sched/cpufreq_reflex.o || { echo "ERROR: cpufreq_reflex.o carries no latency_weight tunable"; exit 1; }
+          grep -aq 'Reflex CPUFreq Governor' kernel/out/kernel/sched/cpufreq_reflex.o || { echo "ERROR: cpufreq_reflex.o carries no Reflex banner"; exit 1; }
+          grep -aq 'gaming_mode' kernel/out/kernel/sched/cpufreq_vorpal.o || { echo "ERROR: cpufreq_vorpal.o carries no gaming_mode tunable"; exit 1; }
+          grep -aq 'mtktscpu' kernel/out/kernel/sched/cpufreq_vorpal.o || { echo "ERROR: cpufreq_vorpal.o does not carry mtktscpu zone default"; exit 1; }
+          ! grep -aq 'cpuss-1-usr' kernel/out/kernel/sched/cpufreq_vorpal.o || { echo "ERROR: cpufreq_vorpal.o still carries sweet cpuss-1-usr zone"; exit 1; }
+          grep -aq 'kp_mode' kernel/out/drivers/misc/kprofiles/main.o || { echo "ERROR: kprofiles main.o carries no kp_mode attribute"; exit 1; }
+          grep -aq 'cpufreq_switch_governor' kernel/out/drivers/misc/kprofiles/main.o || { echo "ERROR: kprofiles main.o does not reference cpufreq_switch_governor"; exit 1; }
+          grep -aq 'cpufreq_switch_governor' kernel/out/drivers/cpufreq/cpufreq.o || { echo "ERROR: cpufreq.o carries no cpufreq_switch_governor"; exit 1; }
+          grep -aq 'cpufreq_pelt_decay' kernel/out/kernel/sched/cpufreq_reflex.o || { echo "ERROR: cpufreq_reflex.o does not reference cpufreq_pelt_decay"; exit 1; }
+          grep -aq 'up_rate_limit_us' kernel/out/kernel/sched/cpufreq_schedutil.o || { echo "ERROR: cpufreq_schedutil.o carries no up_rate_limit_us (Stage 5 schedutil broken)"; exit 1; }
+          grep -q 'tunables->up_rate_limit_us = 500;' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 schedutil 500us missing post-build"; exit 1; }
+          python3 - <<'PYEOF'
+          syms = set()
+          for line in open("kernel/out/System.map"):
+              parts = line.split()
+              if len(parts) >= 3:
+                  syms.add(parts[2].split(".")[0])
+          def need(label, names):
+              hit = [n for n in names if n in syms]
+              assert hit, f"{label}: none of {names} in System.map"
+              print(f"{label}: {hit}")
+          need("pelt decay helper", ["cpufreq_pelt_decay"])
+          need("governor switch helper", ["cpufreq_switch_governor"])
+          need("reflex governor", ["reflex_gov", "reflex_gov_init", "rfx_init"])
+          need("vorpal governor", ["vorpal_gov", "vorpal_gov_init"])
+          need("default governor hook", ["cpufreq_default_governor"])
+          need("kprofiles api", ["kp_set_mode", "kp_active_mode", "kp_notifier_register_client"])
+          need("kprofiles governor client", ["kp_governor_register", "kp_switch_governors", "kp_governor_event"])
+          need("schedutil preserved", ["schedutil_gov", "sugov_init"])
+          print("Stage 10 symbol gates OK (pelt decay, switch helper, reflex/vorpal/schedutil governors, KProfiles linked)")
+          PYEOF
+          echo ".config Stage 10 Governors gates OK (DEFAULT_GOV_REFLEX=y, reflex/vorpal/schedutil + kprofiles objects built, switch helper + pelt decay linked)"
+          # Stage 11 v2 NoMount gates (post-build: built .config,
+          # nomount objects, System.map symbols; image strings in
+          # the image check below).
+          grep -q '^CONFIG_NOMOUNT=y$' kernel/out/.config || { echo "ERROR: CONFIG_NOMOUNT off in built .config"; exit 1; }
+          grep -q '^CONFIG_KEYS=y$' kernel/out/.config || { echo "ERROR: CONFIG_KEYS off in built .config"; exit 1; }
+          grep -q '^CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y$' kernel/out/.config || { echo "ERROR: SCHEDUTIL off in built .config (Stage 10 preservation)"; exit 1; }
+          grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_REFLEX=y$' kernel/out/.config || { echo "ERROR: DEFAULT_GOV_REFLEX off in built .config (Stage 10 preservation)"; exit 1; }
+          test -f kernel/out/fs/nomount/nomount.o || { echo "ERROR: fs/nomount/nomount.o missing from build output"; exit 1; }
+          test -f kernel/out/fs/nomount/built-in.a || { echo "ERROR: fs/nomount/built-in.a missing (nomount not linked built-in)"; exit 1; }
+          grep -aq 'register_key_type' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o does not reference register_key_type"; exit 1; }
+          grep -aq 'unregister_key_type' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o does not reference unregister_key_type"; exit 1; }
+          grep -aq 'iget5_locked' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o does not reference iget5_locked (virtual inodes)"; exit 1; }
+          grep -aq 'd_splice_alias' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o does not reference d_splice_alias"; exit 1; }
+          grep -aq 'lookup_one_len_unlocked' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o does not reference lookup_one_len_unlocked"; exit 1; }
+          grep -aq 'kern_path' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o does not reference kern_path (backing resolution)"; exit 1; }
+          grep -aq 'NoMount' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o carries no NoMount strings"; exit 1; }
+          grep -aq 'nomount' kernel/out/fs/nomount/nomount.o || { echo "ERROR: nomount.o carries no nomount key-type name"; exit 1; }
+          grep -aq 'nomount.o' kernel/out/fs/nomount/built-in.a || { echo "ERROR: built-in.a does not carry nomount.o"; exit 1; }
+          python3 - <<'PYEOF'
+          syms = set()
+          for line in open("kernel/out/System.map"):
+              parts = line.split()
+              if len(parts) >= 3:
+                  syms.add(parts[2].split(".")[0])
+          def need(label, names):
+              hit = [n for n in names if n in syms]
+              assert hit, f"{label}: none of {names} in System.map"
+              print(f"{label}: {hit}")
+          need("nomount init", ["nomount_init"])
+          need("nomount key control", ["nm_key_preparse", "nm_process_payload", "nm_key_type"])
+          need("nomount lookup hijack", ["nm_hijacked_lookup", "nm_dir_lookup", "nm_materialize_rule"])
+          need("nomount readdir hijack", ["nm_hijacked_iterate_dir", "nm_dir_iterate_dir", "nm_iterate_view"])
+          need("nomount superblock hijack", ["nm_hijacked_put_super", "nm_hijack_superblock", "nm_hijack_dir_ops"])
+          need("nomount dentry revalidate", ["nm_d_revalidate", "nm_d_weak_revalidate", "nm_d_revalidate_common"])
+          need("nomount rule engine", ["nm_add_rule", "nm_del_rule", "nm_select_rule", "nm_resolve_rule_from_leaf"])
+          need("keyring core linked", ["register_key_type", "key_type_keyring"])
+          need("schedutil preserved", ["schedutil_gov", "sugov_init"])
+          print("Stage 11 v2 symbol gates OK (nomount init/key-control/hijacks/revalidate/rule-engine + keyring core linked)")
+          PYEOF
+          echo ".config Stage 11 v2 NoMount gates OK (NOMOUNT=y + KEYS=y built-in, nomount.o + built-in.a built, keyring/virtual-inode references present)"
+          # Stage 12 BBG gates (post-build: build-log compat probes,
+          # built .config, bbg objects + references, System.map
+          # symbols, SELinux preserved; image strings below).
+          grep -F "Baseband-guard: Okay, Baseband_guard was found in CONFIG_LSM" build.log || { echo "ERROR: BBG Makefile did not confirm baseband_guard in CONFIG_LSM"; exit 1; }
+          grep -F "found file_ioctl_compat" build.log || { echo "ERROR: BBG ioctl-compat probe did not fire"; exit 1; }
+          grep -F "found selinux_state" build.log || { echo "ERROR: BBG selinux_state probe did not fire"; exit 1; }
+          grep -F "found selinux_cred" build.log || { echo "ERROR: BBG selinux_cred probe did not fire"; exit 1; }
+          grep -F "BBG version: 028ff7f" build.log || { echo "ERROR: BBG version pin 028ff7f not in build log"; exit 1; }
+          grep -F "security/baseband-guard/baseband_guard.o" build.log || { echo "ERROR: baseband_guard.o not in build log (BBG did not compile)"; exit 1; }
+          grep -q '^CONFIG_BBG=y$' kernel/out/.config || { echo "ERROR: CONFIG_BBG off in built .config"; exit 1; }
+          ! grep -q '^CONFIG_BBG_BLOCK_BOOT=y$' kernel/out/.config || { echo "ERROR: BBG_BLOCK_BOOT on in built .config"; exit 1; }
+          ! grep -q '^CONFIG_BBG_BLOCK_RECOVERY=y$' kernel/out/.config || { echo "ERROR: BBG_BLOCK_RECOVERY on in built .config"; exit 1; }
+          grep -q '^CONFIG_SECURITY_SELINUX=y$' kernel/out/.config || { echo "ERROR: CONFIG_SECURITY_SELINUX off in built .config (SELinux must stay enforcing-capable)"; exit 1; }
+          grep -q '^CONFIG_LSM="lockdown,yama,loadpin,safesetid,integrity,selinux,baseband_guard,smack,tomoyo,apparmor,bpf"$' kernel/out/.config || { echo "ERROR: CONFIG_LSM mismatch in built .config"; exit 1; }
+          test -f kernel/out/security/baseband-guard/baseband_guard.o || { echo "ERROR: baseband_guard.o missing from build output"; exit 1; }
+          test -f kernel/out/security/baseband-guard/blkdev_helper.o || { echo "ERROR: blkdev_helper.o missing from build output"; exit 1; }
+          test -f kernel/out/security/baseband-guard/tracing/tracing.o || { echo "ERROR: tracing/tracing.o missing from build output"; exit 1; }
+          test -f kernel/out/security/baseband-guard/bbg.o || { echo "ERROR: composite bbg.o missing from build output"; exit 1; }
+          test -f kernel/out/security/baseband-guard/built-in.a || { echo "ERROR: baseband-guard built-in.a missing (BBG not linked built-in)"; exit 1; }
+          grep -aq 'security_add_hooks' kernel/out/security/baseband-guard/baseband_guard.o || { echo "ERROR: baseband_guard.o does not reference security_add_hooks"; exit 1; }
+          grep -aq 'write to protected partition' kernel/out/security/baseband-guard/baseband_guard.o || { echo "ERROR: baseband_guard.o carries no deny strings"; exit 1; }
+          grep -aq 'get_gendisk' kernel/out/security/baseband-guard/blkdev_helper.o || { echo "ERROR: blkdev_helper.o does not reference get_gendisk"; exit 1; }
+          grep -aq 'disk_get_part' kernel/out/security/baseband-guard/blkdev_helper.o || { echo "ERROR: blkdev_helper.o does not reference disk_get_part"; exit 1; }
+          grep -aq 'security_secctx_to_secid' kernel/out/security/baseband-guard/tracing/tracing.o || { echo "ERROR: tracing.o does not reference security_secctx_to_secid"; exit 1; }
+          grep -aq 'u:r:ksu:s0' kernel/out/security/baseband-guard/tracing/tracing.o || { echo "ERROR: tracing.o carries no ksu domain string"; exit 1; }
+          test -f kernel/out/security/selinux/hooks.o || { echo "ERROR: selinux hooks.o missing from build output (SELinux did not build)"; exit 1; }
+          python3 - <<'PYEOF'
+          syms = set()
+          for line in open("kernel/out/System.map"):
+              parts = line.split()
+              if len(parts) >= 3:
+                  syms.add(parts[2].split(".")[0])
+          def need(label, names):
+              hit = [n for n in names if n in syms]
+              assert hit, f"{label}: none of {names} in System.map"
+              print(f"{label}: {hit}")
+          need("bbg init", ["bbg_init"])
+          need("bbg blob sizes", ["bbg_blob_sizes"])
+          need("bbg bprm hook", ["bb_bprm_set_creds"])
+          need("bbg cred prepare", ["bb_cred_prepare"])
+          need("bbg cred transfer", ["bb_cred_transfer"])
+          need("bbg setpermissive stub", ["bbg_process_setpermissive"])
+          need("bbg partition resolve", ["is_allowed_partition_dev_resolve"])
+          need("selinux preserved", ["selinux_init"])
+          need("lsm core", ["security_add_hooks", "security_hook_heads"])
+          print("Stage 12 symbol gates OK (BBG init/blobs/hooks/resolve + SELinux + LSM core linked)")
+          PYEOF
+          echo ".config Stage 12 BBG gates OK (BBG=y + LSM string + SELinux on, bbg objects built, deny/resolve/marking references present)"
+          # Stage 13 BTF gates (post-build): built .config, the
+          # BTF/BTFIDS link steps in the build log, .BTF and
+          # .BTF_ids sections in the real vmlinux, resolver
+          # --check (every ID slot correct, sets sorted+counted),
+          # BTF size/type-count sanity, pahole struct dumps, and
+          # Image.gz size sanity (DWARF is not shipped; only the
+          # alloc .BTF section grows the image).
+          for sym in DEBUG_KERNEL DEBUG_INFO DEBUG_INFO_DWARF4 DEBUG_INFO_BTF; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage13 CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          grep -F ".btf.vmlinux.bin.o" build.log || { echo "ERROR: .btf.vmlinux.bin.o not in build log (gen_btf did not run)"; exit 1; }
+          grep -F "BTFIDS" build.log || { echo "ERROR: BTFIDS step not in build log (resolver did not run)"; exit 1; }
+          grep -F "resolve_btfids: OK" build.log || { echo "ERROR: resolver did not report OK in build log"; exit 1; }
+          aarch64-linux-gnu-readelf -S kernel/out/vmlinux > vmlinux-sections.txt
+          grep -q '\.BTF ' vmlinux-sections.txt || { echo "ERROR: no .BTF section in vmlinux"; exit 1; }
+          grep -q '\.BTF_ids' vmlinux-sections.txt || { echo "ERROR: no .BTF_ids section in vmlinux"; exit 1; }
+          python3 kernel/tools/bpf/resolve_btfids/resolve_btfids.py --check kernel/out/vmlinux | tee btf-check.txt
+          python3 - <<'PYEOF'
+          import re
+          secs = open("vmlinux-sections.txt").read()
+          m = re.search(r"\.BTF\s+PROGBITS\s+\w+\s+\w+\s+([0-9a-fA-F]+)", secs)
+          assert m, ".BTF section size not parseable from readelf output"
+          btf_size = int(m.group(1), 16)
+          print(f".BTF section size: {btf_size} bytes")
+          assert btf_size >= 500_000, ".BTF section suspiciously small (type info incomplete?)"
+          chk = open("btf-check.txt").read()
+          tm = re.search(r"(\d+) types", chk)
+          assert tm, "BTF type count not in resolver --check output"
+          types = int(tm.group(1))
+          print(f"BTF type count: {types}")
+          assert types >= 5000, "BTF type count suspiciously low"
+          im = re.search(r"verified (\d+) BTF ids", chk)
+          assert im and int(im.group(1)) >= 1, "no BTF ids verified"
+          print(f"BTF ids verified: {im.group(1)}")
+          print("Stage 13 BTF numeric gates OK (.BTF size, type count, resolved ids)")
+          PYEOF
+          pahole -C bpf_ctx_convert kernel/out/vmlinux | tee pahole-bpf_ctx_convert.txt
+          grep -q 'struct bpf_ctx_convert' pahole-bpf_ctx_convert.txt || { echo "ERROR: pahole cannot dump struct bpf_ctx_convert from vmlinux (BTF/DWARF broken)"; exit 1; }
+          pahole -C task_struct kernel/out/vmlinux > pahole-task_struct.txt
+          grep -q 'struct task_struct' pahole-task_struct.txt || { echo "ERROR: pahole cannot dump struct task_struct from vmlinux"; exit 1; }
+          head -20 pahole-task_struct.txt
+          IMG_SIZE="$(stat -c%s kernel/out/arch/arm64/boot/Image.gz)"
+          echo "Stage 13 Image.gz size: $IMG_SIZE bytes (Stage 12 was 13212020)"
+          [ "$IMG_SIZE" -gt 10000000 ] || { echo "ERROR: Image.gz suspiciously small"; exit 1; }
+          [ "$IMG_SIZE" -lt 25000000 ] || { echo "ERROR: Image.gz grew beyond sanity bound (DWARF leaking into the image?)"; exit 1; }
+          echo "Stage 13 BTF post-build gates OK (built .config BTF set, gen_btf + BTFIDS in log, .BTF/.BTF_ids sections present, resolver --check clean, pahole dumps bpf_ctx_convert + task_struct, Image.gz size sane)"
+
+          python3 - <<'PYEOF'
+          import re, zlib
+          p = "kernel/out/arch/arm64/boot/Image.gz"
+          data = open(p, "rb").read()
+          print(f"Image.gz size: {len(data)} bytes")
+          assert len(data) > 5_000_000, "Image.gz suspiciously small"
+          d = zlib.decompressobj(31)
+          raw = d.decompress(data)
+          m = re.search(rb"Linux version [ -~]{10,140}", raw)
+          assert m, "kernel banner not found in decompressed image"
+          banner = m.group(0).decode()
+          print("banner:", banner)
+          assert "4.14.357-openela-rc1" in banner, "banner mismatch: wrong base"
+          assert b"5.10.239" in raw, "5.10.239 spoof string not in image"
+          ksu = raw.count(b"KernelSU")
+          print("KernelSU string hits:", ksu)
+          assert ksu > 100, "too few KernelSU strings (driver did not build in)"
+          susfs = raw.count(b"SUSFS")
+          print("SUSFS string hits:", susfs)
+          assert susfs > 0, "no SUSFS strings in the image (SUSFS did not build in)"
+          suki = raw.count(b"SukiSU")
+          print("SukiSU string hits:", suki)
+          # FinaSU's own sources carry 2 incidental "SukiSU" string
+          # references (run 48510327788: hits=2 with KernelSU version
+          # 33174 proven) — gate the SukiSU-driver markers instead:
+          # its version banner, its manager package, its KSU number.
+          assert b"SukiSU-Ultra" not in raw, "SukiSU-Ultra banner in image (wrong driver built in)"
+          assert b"com.sukisu.nova" not in raw, "SukiSU manager package in image (wrong driver)"
+          assert b"41150" not in raw, "SukiSU KSU version 41150 in image (wrong driver)"
+          assert suki <= 4, "too many SukiSU strings in image (SukiSU driver built in?)"
+          # FinaSU identifies its manager by signature hash
+          # (KSU_EXPECTED_HASH2), not by an embedded package string:
+          # run 48513842341 proved me.yuki.fina is absent from a
+          # genuine FinaSU 33174 image. Print hits for the record;
+          # driver discrimination rests on the SukiSU-marker asserts
+          # above plus the build-log "KernelSU version: 33174" gate.
+          print("me.yuki.fina hits (informational):", raw.count(b"me.yuki.fina"))
+          print("FinaSU hits (informational):", raw.count(b"FinaSU"))
+          print("FinaSU image strings OK (SukiSU markers absent, KernelSU 33174 gated in build log)")
+          assert raw.count(b"NoMount") >= 2, "too few NoMount strings in image (nomount.o did not build in)"
+          assert b"nomount" in raw, "nomount key-type name not in image"
+          assert b"Loaded successfully" in raw, "NoMount init success string not in image"
+          assert b"NoMount Path Redirection VFS Subsystem" in raw or raw.count(b"NoMount:") >= 2, "NoMount log-prefix strings not in image"
+          print("Stage 11 v2 image strings OK (NoMount log prefix + key-type name + init string)")
+          assert b"fq_codel" in raw, "fq_codel string not in image (sch_fq_codel did not build in)"
+          assert b"ip_set" in raw, "ip_set string not in image (IPSet did not build in)"
+          assert b"nf_tables" in raw, "nf_tables string not in image (nftables did not build in)"
+          print("NET image strings OK (fq_codel, ip_set, nf_tables)")
+          assert b"pages_shared" in raw, "pages_shared string not in image (ksm.o did not build in)"
+          assert b"pages_sharing" in raw, "pages_sharing string not in image (ksm.o did not build in)"
+          assert b"system_power_efficient_wq" in raw, "system_power_efficient_wq string not in image"
+          print("Stage 7 image strings OK (pages_shared, pages_sharing, system_power_efficient_wq)")
+          # pstore file names (console-ramoops-0 etc.) are built at
+          # runtime in fs/pstore/inode.c ("%s-%s-%lld" over
+          # pstore_type_names + psi name), so no "console-ramoops"
+          # literal exists in the image (run 48489830189). Gate the
+          # literals that do exist, plus System.map symbols below.
+          assert raw.count(b"ramoops") > 5, "too few ramoops strings in image (ram.o did not build in)"
+          assert raw.count(b"pstore") > 5, "too few pstore strings in image (pstore did not build in)"
+          print("Stage 8 image strings OK (ramoops, pstore)")
+          assert b"Thank you for choosing Re:Kernel" in raw, "Re-Kernel banner not in image"
+          assert b"Re-Kernel hooked" in raw, "Re-Kernel hooked string not in image"
+          assert b"type=Binder" in raw, "binder event string not in image"
+          assert b"type=Signal" in raw, "signal event string not in image"
+          assert b"type=Network" in raw, "network event string not in image"
+          assert b"rekernel_binder_cleanup" in raw, "binder cleanup wq name not in image"
+          print("Stage 9 image strings OK (Re:Kernel banner, Binder/Signal/Network events, cleanup wq)")
+          assert b"Reflex CPUFreq Governor" in raw, "Reflex banner not in image"
+          assert b"latency_weight" in raw, "latency_weight tunable not in image"
+          assert b"Vorpal Governor" in raw, "Vorpal banner not in image"
+          assert b"gaming_mode" in raw, "gaming_mode tunable not in image"
+          assert b"mtktscpu" in raw, "mtktscpu zone default not in image"
+          assert raw.count(b"reflex") >= 3, "too few reflex strings in image (governor name/tunables missing)"
+          assert raw.count(b"vorpal") >= 3, "too few vorpal strings in image (governor name/tunables missing)"
+          assert b"Kprofiles 6.0.0 loaded successfully" in raw, "KProfiles 6.0.0 banner not in image"
+          assert b"kp_mode" in raw, "kp_mode attribute not in image"
+          assert b"schedutil" in raw, "schedutil string not in image (schedutil must stay compiled)"
+          assert b"up_rate_limit_us" in raw, "schedutil up_rate_limit_us tunable not in image"
+          print("Stage 10 image strings OK (Reflex/Vorpal banners + tunables, mtktscpu, KProfiles 6.0.0, schedutil preserved)")
+          assert raw.count(b"baseband_guard") >= 5, "too few baseband_guard strings in image (BBG did not build in)"
+          assert b"baseband_guard power by" in raw, "BBG banner not in image"
+          assert b"write to protected partition" in raw, "BBG write-deny string not in image"
+          assert b"destructive ioctl on protected partition" in raw, "BBG ioctl-deny string not in image"
+          assert b"has been marked as untrusted process" in raw, "BBG untrusted-marking string not in image"
+          assert b"028ff7f" in raw, "BBG version 028ff7f not in image"
+          assert b"vc-teahouse/Baseband-guard" in raw, "BBG repo string not in image"
+          print("Stage 12 image strings OK (baseband_guard banner + deny lines + 028ff7f version)")
+          assert b"bpf_ctx_convert" in raw, "bpf_ctx_convert type name not in image (.BTF string section missing?)"
+          assert b"task_struct" in raw, "task_struct type name not in image (.BTF missing?)"
+          assert len(data) < 25_000_000, "Image.gz beyond Stage 13 sanity bound"
+          print("Stage 13 image strings OK (BTF type names present in decompressed image, size sane)")
+          print("ALL IMAGE CHECKS PASSED")
+          PYEOF
+
+      - name: 9. Package AnyKernel3 zip (Addster09 AK3 + dtb.img delivery, Stage 8 mechanism)
+        run: |
+          set -eo pipefail
+          git clone https://github.com/Addster09/AnyKernel3.git AnyKernel3
+          git -C AnyKernel3 checkout "$AK3_SHA"
+          # Stage 8 delivery mechanism gate: the pinned scaffold must
+          # still prefer a zip-root dtb.img over the boot image's own
+          # dtb and copy it into the split image before repack. If a
+          # future scaffold pin drops this, fail here instead of
+          # shipping an inert DT change.
+          grep -q 'for i in $AKHOME/$fdt $AKHOME/$fdt.img $SPLITIMG/$fdt' AnyKernel3/tools/ak3-core.sh || { echo "ERROR: AK3 scaffold dtb.img preference loop missing (dtb delivery mechanism changed)"; exit 1; }
+          grep -qF 'cp -f $(eval echo \$$i) $i' AnyKernel3/tools/ak3-core.sh || { echo "ERROR: AK3 scaffold dtb copy-into-splitimg line missing"; exit 1; }
+          echo "AK3 dtb.img delivery mechanism OK (scaffold prefers zip-root dtb.img, copies into split image pre-repack)"
+          cp kernel/out/arch/arm64/boot/Image.gz AnyKernel3/
+          cp kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb AnyKernel3/dtb.img
+          # Delivery proof on the packaged artifact itself: decompile
+          # the exact dtb.img that will be zipped.
+          kernel/out/scripts/dtc/dtc -I dtb -O dts -o dtb.img-decompiled.dts AnyKernel3/dtb.img
+          python3 - <<'PYEOF'
+          import re
+          s = open("dtb.img-decompiled.dts").read()
+          m = re.search(r"ramoops@60000000 \{(.*?)\n\t*\};", s, re.S)
+          assert m, "packaged dtb.img has no ramoops node (delivery proof failed)"
+          mm = re.search(r"reg = <([^>]+)>;", m.group(1))
+          assert mm and [int(x, 0) for x in mm.group(1).split()] == [0, 0x60000000, 0, 0x100000], "packaged dtb.img ramoops reg mismatch"
+          assert "__symbols__" in s, "packaged dtb.img has no __symbols__"
+          print("Stage 8 packaged dtb.img numeric gates OK (ramoops reg 0x60000000+0x100000, __symbols__)")
+          PYEOF
+          cmp kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb AnyKernel3/dtb.img || { echo "ERROR: packaged dtb.img differs from built mt6833.dtb"; exit 1; }
+          sha256sum AnyKernel3/dtb.img | tee dtb.img.sha256
+          ls -lh AnyKernel3/dtb.img
+          echo "Stage 8 packaged dtb.img gates OK (ramoops node in packaged dtb, byte-identical to built mt6833.dtb)"
+          (cd AnyKernel3 && zip -r9 "../$ZIP_NAME" . -x '*.git*' README.md '*placeholder')
+          unzip -l "$ZIP_NAME"
+          unzip -l "$ZIP_NAME" | grep -q ' dtb.img$' || { echo "ERROR: dtb.img missing from zip listing"; exit 1; }
+          unzip -l "$ZIP_NAME" | grep -q ' Image.gz$' || { echo "ERROR: Image.gz missing from zip listing"; exit 1; }
+          sha256sum "$ZIP_NAME" | tee "$ZIP_NAME.sha256"
+          ls -lh "$ZIP_NAME"
+          ZIP_SIZE="$(stat -c%s "$ZIP_NAME")"
+          echo "Stage 13 zip size: $ZIP_SIZE bytes"
+          [ "$ZIP_SIZE" -lt 30000000 ] || { echo "ERROR: zip beyond Stage 13 sanity bound (30MB)"; exit 1; }
+          echo "Stage 13 zip size sanity OK"
+
+      - name: 10. Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: |
+            ${{ env.ZIP_NAME }}
+            ${{ env.ZIP_NAME }}.sha256
+            AnyKernel3/dtb.img
+            dtb.img.sha256
+            dtb-decompiled.dts
+          if-no-files-found: error
+
+      - name: "11. Publish DEBUG pre-release (standing rule: every build hosted with full changes)"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          SHORT_SHA="$(git -C kernel rev-parse --short=7 HEAD)"
+          TAG="phoenix-debug-$(date -u +%Y%m%d)-${SHORT_SHA}-s13btf"
+          ZIP_SHA256="$(cut -d' ' -f1 "$ZIP_NAME.sha256")"
+          DTB_SHA256="$(cut -d' ' -f1 dtb.img.sha256)"
+          DTB_SIZE="$(stat -c%s AnyKernel3/dtb.img)"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          PAHOLE_VERSION="$(pahole --version)"
+          python3 kernel/tools/bpf/resolve_btfids/resolve_btfids.py --check kernel/out/vmlinux > btf-check.txt
+          BTF_INFO="$(grep -o '\.BTF [0-9]* bytes, [0-9]* types' btf-check.txt)"
+          BTF_IDS="$(grep -o 'verified [0-9]* BTF ids' btf-check.txt)"
+          IMG_SIZE="$(stat -c%s kernel/out/arch/arm64/boot/Image.gz)"
+          cat > release-notes.md <<EOF
+          ## DEBUG BUILD — not yet phone-tested
+
+          Phoenix Stage 13 (BTF — kernel BTF type info) for camellia (Redmi Note 10 5G): Stages 5–12 cumulative (RAM/Gaming/fast-charge packs, NET, KSM/WQ, ramoops, Re-Kernel, Governors, FinaSU 33174 + SUSFS v2.3.0, NoMount, BBG) + BTF (this Stage 13 delta). Fallback: **the Stage 12 zip** (pre-release phoenix-debug-20261210-aabe395-s12bbg — same stack without BTF, same dtb.img content, so kernel + dtb revert together), then the phone-proven Stage 5 fast-charge zip (pre-release phoenix-debug-20261209-a9bb2801-s5charge; full revert also restores the backed-up boot image since Stage 13 carries dtb.img and Stage 5's zip does not). This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Back up the current boot image before flashing. Manager: FinaSU stays — keep the FinaSU v1.5.0 manager (me.yuki.fina) installed.
+
+          - Zip: \`$ZIP_NAME\`
+          - SHA-256: \`$ZIP_SHA256\`
+          - DTB (dtb.img in zip): SHA-256 \`$DTB_SHA256\`, $DTB_SIZE bytes (built mt6833.dtb, decompiled and gated in CI: ramoops@60000000 + __symbols__; dts unchanged from Stage 12)
+          - Kernel commit: \`$GITHUB_SHA\` (phoenix base: aLpHa-Git-69 flyme @ a61b2f5c + Stage 0 fixes + Stage 1 SUSFS + Stage 2 FinaSU r4 + Stage 5 packs + Stage 6 NET + Stage 7 KSM/WQ + Stage 8 ramoops + Stage 9 Re-Kernel + Stage 10 Governors + Stage 11 v1 FinaSU restore + Stage 11 v2 NoMount + Stage 12 BBG + Stage 13 BTF)
+          - Toolchain: ZyC Clang 22.0.0git-20250928 (LLVM=1, upstream build.sh recipe); BTF encoder: $PAHOLE_VERSION (Ubuntu 22.04 dwarves, version-gated 1.16..1.23 in CI)
+          - BTF evidence (CI): $BTF_INFO; $BTF_IDS (resolver --check clean on the linked vmlinux); Image.gz $IMG_SIZE bytes (Stage 12: 13212020 — growth is the .BTF section; DWARF is not shipped)
+          - Build run: $RUN_URL
+
+          ### Full list of changes in this build
+
+          Stage 13 BTF (new in this build — the only delta vs Stage 12 aabe395):
+          - What BTF is for: BTF (BPF Type Format) is the kernel's compact type-info blob that CO-RE eBPF programs relocate against and BPF tooling probes (libbpf loaders, bpftool feature checks). With BTF live, /sys/kernel/btf/vmlinux exists and BPF programs/tools that need kernel type info work without shipping vmlinux DWARF. The 6.6 Voice Stage 1 build ran BTF on and phone-passed; this stage brings the same capability to the phoenix BPF-5.10 base for Android 17 BPF robustness. BTF changes no runtime policy by itself: same governors, same root stack, same LSM chain.
+          - Phoenix plumbing completed: the BPF-5.10 backport already carried the BTF runtime (kernel/bpf/btf.c, sysfs_btf.c, DEBUG_INFO_BTF Kconfig, .BTF/.BTF_ids linker sections, BTF_ID users) but the build side was half-wired — scripts/link-vmlinux.sh defined gen_btf() yet never called it, and the tools/bpf/resolve_btfids host tool the link step runs did not exist in this tree. Stage 13 invokes gen_btf (.btf.vmlinux.bin.o linked into vmlinux, upstream 5.10 placement) and adds tools/bpf/resolve_btfids/resolve_btfids.py, a stdlib-only Python resolver with the upstream semantics: it fills every __BTF_ID__ slot from the .BTF type map, sorts BTF_SET lists and writes their counts, and hard-fails on any unresolved name. The IDs are load-bearing (btf_parse_vmlinux resolves bpf_ctx_convert through them; BTF_SETs are binary-searched), and CI re-verifies the linked vmlinux with the resolver's --check mode. The top Makefile's RESOLVE_BTFIDS points at the script.
+          - Config: CONFIG_DEBUG_KERNEL=y, CONFIG_DEBUG_INFO=y, CONFIG_DEBUG_INFO_DWARF4=y, CONFIG_DEBUG_INFO_BTF=y; DEBUG_INFO_REDUCED/SPLIT explicitly off. DWARF4 is pinned because ZyC Clang 22 defaults to DWARF5, which the CI pahole cannot reliably consume; the workflow gates pahole to 1.16..1.23 (>= 1.24 may emit BTF_KIND_FLOAT, which this tree's BTF parser rejects). DEBUG_INFO_BTF_MODULES does not exist in this tree, so vmlinux BTF is the deliverable; loadable-module BTF is out of scope. DEBUG_KERNEL side effects are gated (DEBUG_OBJECTS/KASAN stay off).
+          - Size: DWARF stays in the build tree only. Image.gz grows by the alloc .BTF section (see BTF evidence above); CI gates .BTF presence/size, BTF type count, resolved IDs, pahole struct dumps (bpf_ctx_convert, task_struct) and Image.gz/zip size sanity.
+          - Wiring: defconfig Stage 13 block; scripts/link-vmlinux.sh gen_btf invocation; tools/bpf/resolve_btfids/resolve_btfids.py + Makefile RESOLVE_BTFIDS. Workflow: new phoenix-stage13.yml (Stage 12 workflow with every preservation gate kept, plus BTF gates; phoenix-stage12.yml stays in tree). CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y explicit, the Reflex default, NOMOUNT/KEYS, BBG and the exact CONFIG_LSM string are untouched and re-gated.
+          - CI gates: pahole provisioning + version window, defconfig BTF symbols, Kconfig/link/Makefile wiring proofs (gen_btf invoked, not just defined; resolver compiles), fail-fast resolved-.config (BTF set =y, REDUCED/SPLIT/COMPILE_TEST off, no DEBUG_OBJECTS/KASAN), built .config, BTF + BTFIDS link lines, readelf .BTF/.BTF_ids sections, resolver --check on the real vmlinux, BTF type-count sanity, pahole struct dumps, BTF type names in the decompressed image, Image.gz/zip size sanity, plus all Stage 12/11v2/10/9/8/7/6/5 preservation gates and the dtb.img delivery gates carried forward.
+
+          Unchanged from Stage 12 (aabe395), all CI-gated:
+          - BBG Baseband Guard LSM (vc-teahouse/Baseband-guard @ 028ff7f): baseband_guard after selinux in CONFIG_LSM, BLOCK_BOOT/RECOVERY off, root-domain untrusted marking, protected-partition deny paths
+          - Root: FinaSU 33174 (HIZVOICE/FinaSU @ fbf8e003, 3174 commits; manager me.yuki.fina v1.5.0) + SUSFS v2.3.0, r4 inline setresuid single call site, tracepoint hook backend, 5.10.239 BPF spoof with BPF-daemon exemption preserved
+          - NoMount v2.3.1 built-in (keyring control, runtime ops hijacking, mount-free; metamodule NoMount-v2.3.1-release-785.zip still required userspace-side, select NoMount as mount engine)
+          - Governors: Reflex v0.4.0 default (Kconfig choice), Vorpal v2.2 selectable, schedutil compiled with Stage 5 500us tuning (CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y explicit), KProfiles 6.0.0 (kp_mode 1→schedutil, 2→vorpal, 3→reflex, starts Disabled)
+          - Re-Kernel v11.7 built-in (binder/signal/network freeze events over generic netlink, direct-call hooks, binder struct move in binder_internal.h)
+          - ramoops: 1MB reserved buffer at 0x60000000 (record/console/pmsg 128K, ecc 16), PSTORE set on, dtb.img delivery with CI decompile + byte-identity gates; Stage 5 fast-charge DT values live via the delivered dtb
+          - KSM compiled in, runtime-off (ksm_run = KSM_RUN_STOP; A/B via /sys/kernel/mm/ksm/run); WQ_POWER_EFFICIENT_DEFAULT=y; CONFIG_JUMP_LABEL=y with jump_label deferred work on system_power_efficient_wq
+          - NET pack: BBR default (DEFAULT_TCP_CONG="bbr"), fq_codel default qdisc (DEFAULT_NET_SCH="fq_codel", fq also built in), IPSet full (IP_SET_MAX=65534, 16 set types), nftables families + expressions, netfilter core deps explicit, nft_socket.c backported-API port
+          - Phoenix BPF-5.10 base + eBPF defconfig + 5.10.239 uname spoof for bpfloader/netbpfload/netd (Android 17 BPF gate recipe); SUSFS v2.3.0 with BPF-exempt sys.c spoof precedence
+          - Stage 5 packs preserved and CI-gated: RAM (zram lz4 + CRYPTO_ZSTD, VM tuning, BFQ default), Gaming (schedutil 500us big-cluster ramp, GED/FPSGO tuning, thermal +3C capped), fast-charge (driver-enforced 2.5A, 45C JEITA cap, 58C stop intact)
+          - No panel/screen driver changes; no -O3; no clock/voltage/OPP changes
+
+          ### Phone test (pending — this build is not phone-tested yet)
+
+          Before flashing: back up the current boot image (TWRP boot backup or dd); keep the FinaSU v1.5.0 manager installed; verify this zip's SHA-256 against the release asset digest; keep the Stage 12 zip + Stage 5 zip + boot backup on phone storage; after flashing, grab a bugreport within ~10 minutes of boot.
+
+          - [ ] Boot: boots to home, no reboot loop; display 60/90 Hz switching, touch, fingerprint, cameras, audio, telephony all normal; boot time not noticeably worse than Stage 12
+          - [ ] BTF live: /sys/kernel/btf/vmlinux exists (ls -l /sys/kernel/btf/ in a root shell) and wc -c < /sys/kernel/btf/vmlinux reports a multi-MB size; dmesg has no BTF parse errors ("Invalid BTF" / btf_parse failures)
+          - [ ] BPF surface clean: logcat/dmesg show no new bpfloader/netbpfload/netd errors vs the Stage 12 baseline; if bpftool is available on the ROM, bpftool feature probe (or bpftool btf list) runs without error
+          - [ ] FinaSU root regression: manager shows Working 33174 (not Unsupported — crowning intact); root grant prompt + su shell work, allowlist intact; modules mounted and active after reboot (LSPosed/Zygisk Next chain)
+          - [ ] BBG spot-check: dmesg shows "baseband_guard power by" + version 028ff7f; su shell marked untrusted; protected-partition write still denied with a deny dmesg line (same harmless md1img/nvram probe as Stage 12)
+          - [ ] NoMount spot-check: metamodule still reports driver available; a module works while /proc/mounts shows no mount for it; UID exclusion still hides injected files
+          - [ ] SUSFS Pass 3 spot-checks: sus_path, kstat, uname spoof, cmdline spoof, kallsyms hide, SELinux hide
+          - [ ] Governors: scaling_available_governors (cpu0 + cpu6) lists reflex + vorpal; scaling_governor = reflex at boot; kp_mode 1→schedutil / 2→vorpal / 3→reflex / 0→unchanged, no freeze on switch; one gaming session, battery ≤45C
+          - [ ] Re-Kernel/NET/KSM/ramoops spot-checks: dmesg "Re-Kernel hooked!"; sysctl net.ipv4.tcp_congestion_control = bbr; default_qdisc = fq_codel; /sys/kernel/mm/ksm/run = 0 at boot; /sys/fs/pstore has console-ramoops-0 after one reboot
+          - [ ] Stage 5 regression: fast charge ~2.5A, battery ≤45C; SD card fine
+          - [ ] On failure: capture the bugreport + which checks failed (BTF dmesg lines especially). Stage 13 fails → flash the Stage 12 zip (phoenix-debug-20261210-aabe395-s12bbg, same stack without BTF) to isolate BTF. That also fails → flash the Stage 5 fast-charge zip (phoenix-debug-20261209-a9bb2801-s5charge) and restore the backed-up boot image. No logs, no fix.
+
+          EOF
+          # This fork's Actions token can upload release assets but is
+          # refused release creation (403 "Resource not accessible by
+          # integration"), so the release is normally pre-created via the
+          # PAT helper and this step uploads to it. Try create first so
+          # the workflow still works standalone where creation is allowed.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG pre-created - uploading assets"
+            gh release upload "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          elif gh release create "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
+              --prerelease \
+              --title "Phoenix Stage 13 BTF DEBUG build ${SHORT_SHA} — NOT phone-tested yet" \
+              --notes-file release-notes.md; then
+            echo "Created and published debug pre-release: $TAG"
+          else
+            echo "Release $TAG does not exist and creation was refused." >&2
+            echo "Pre-create it with the PAT helper (create-release), then re-run this job or upload the artifact manually." >&2
+            exit 1
+          fi
+          echo "Published debug pre-release: $TAG"
+          echo "### Debug pre-release: $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 12. Upload build logs on failure (diagnosis survives the run)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage13-failure-logs
+          path: |
+            build.log
+            defconfig.log
+            headers_install.log
+            dtb-decompiled.dts
+            dtb.img-decompiled.dts
+          if-no-files-found: ignore

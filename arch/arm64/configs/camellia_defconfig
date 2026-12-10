@@ -744,3 +744,27 @@ CONFIG_KEYS=y
 CONFIG_BBG=y
 # CONFIG_BBG_BLOCK_BOOT is not set
 # CONFIG_BBG_BLOCK_RECOVERY is not set
+
+# Stage 13 BTF (6.6 S1): kernel BTF type info for CO-RE eBPF
+# and BPF tooling robustness on the Android 17 line. DEBUG_INFO
+# (DWARF) feeds pahole, which emits the deduplicated .BTF
+# section into vmlinux; the runtime side (kernel/bpf/btf.c,
+# sysfs_btf.c -> /sys/kernel/btf/vmlinux) came with the phoenix
+# BPF-5.10 backport. DEBUG_INFO_DWARF4 pins DWARF4 output:
+# ZyC Clang 22 defaults to DWARF5, which the CI pahole (Ubuntu
+# 22.04 dwarves 1.22) cannot reliably consume, and pahole
+# >= 1.24 may emit BTF_KIND_FLOAT, which this tree's BTF
+# (BTF_KIND_MAX = DATASEC) rejects -- the workflow gates
+# pahole to 1.16..1.23. DEBUG_INFO_REDUCED/SPLIT stay off
+# (pahole needs full struct DWARF; split DWARF would hide it
+# in .dwo files). DEBUG_KERNEL is the DEBUG_INFO dependency.
+# DEBUG_INFO_BTF_MODULES does not exist in this tree (no
+# Makefile.modfinal BTF path); vmlinux BTF is the deliverable.
+# DWARF itself is not shipped: Image.gz carries only the
+# alloc .BTF section (~a few MB), gated for size in CI.
+CONFIG_DEBUG_KERNEL=y
+CONFIG_DEBUG_INFO=y
+CONFIG_DEBUG_INFO_DWARF4=y
+CONFIG_DEBUG_INFO_BTF=y
+# CONFIG_DEBUG_INFO_REDUCED is not set
+# CONFIG_DEBUG_INFO_SPLIT is not set

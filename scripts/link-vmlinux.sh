@@ -345,6 +345,20 @@ if [ -n "${CONFIG_LTO_CLANG}" ]; then
 	recordmcount vmlinux.o
 fi
 
+# Stage 13 (BTF): generate .BTF typeinfo from the DWARF in a
+# preliminary vmlinux link and link the resulting .btf object
+# into every kallsyms pass and the final vmlinux (upstream
+# 5.10 placement). gen_btf() above was carried by the phoenix
+# BPF-5.10 backport but never invoked, and btf_vmlinux_bin_o
+# was never assigned, so DEBUG_INFO_BTF alone produced no
+# .BTF section. set -e makes a missing/too-old pahole a hard
+# build failure here instead of a silent no-BTF image.
+btf_vmlinux_bin_o=""
+if [ -n "${CONFIG_DEBUG_INFO_BTF}" ]; then
+	btf_vmlinux_bin_o=.btf.vmlinux.bin.o
+	gen_btf .tmp_vmlinux.btf ${btf_vmlinux_bin_o}
+fi
+
 kallsymso=""
 kallsyms_vmlinux=""
 if [ -n "${CONFIG_KALLSYMS}" ]; then

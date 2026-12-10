@@ -405,7 +405,12 @@ READELF		= $(CROSS_COMPILE)readelf
 STRIP           = $(CROSS_COMPILE)strip
 endif
 PAHOLE		= pahole
-RESOLVE_BTFIDS	= $(objtree)/tools/bpf/resolve_btfids/resolve_btfids
+# Stage 13 (BTF): this tree has no tools/bpf/resolve_btfids
+# binary and its tools/lib/bpf predates the libbpf BTF APIs
+# the upstream tool needs, so RESOLVE_BTFIDS is the in-tree
+# stdlib-only Python resolver (same semantics: fill
+# .BTF_ids slots, sort + count BTF_SET lists).
+RESOLVE_BTFIDS	= python3 $(srctree)/tools/bpf/resolve_btfids/resolve_btfids.py
 AWK		= awk
 GENKSYMS	= scripts/genksyms/genksyms
 INSTALLKERNEL  := installkernel
