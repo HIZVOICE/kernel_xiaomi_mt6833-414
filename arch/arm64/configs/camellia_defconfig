@@ -622,3 +622,16 @@ CONFIG_NFT_FIB_IPV4=y
 CONFIG_NFT_FIB_IPV6=y
 CONFIG_NFT_BRIDGE_META=y
 CONFIG_NFT_BRIDGE_REJECT=y
+
+# Stage 7 KSM + power-efficient workqueues (6.6 S10 KSM + S3 WQ):
+# KSM is compiled in but ships runtime-off: mm/ksm.c initialises
+# ksm_run = KSM_RUN_STOP (0), so nothing merges until root writes
+# 1 to /sys/kernel/mm/ksm/run — A/B testable on the phone without
+# reflashing. No runtime default is enabled here. WQ power-
+# efficient default was already =y in this defconfig (line 60,
+# CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y, kernel/power/Kconfig,
+# depends PM); Stage 7 keeps it and routes jump_label's deferred
+# update work onto system_power_efficient_wq (see jump_label.c),
+# mirroring 6.6 Stage 3. KSM (mm/Kconfig:305) depends only on MMU
+# in this tree; mm/Makefile builds ksm.o from CONFIG_KSM.
+CONFIG_KSM=y
