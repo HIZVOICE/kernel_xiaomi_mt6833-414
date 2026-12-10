@@ -863,15 +863,17 @@ static int eem_buck_get(struct platform_device *pdev)
 	int ret = 0;
 
 	eem_regulator_vproc1 = devm_regulator_get_optional(&pdev->dev, "proc1");
-	if (!eem_regulator_vproc1) {
-		eem_error("eem_regulator_vproc1 error\n");
-		return -EINVAL;
+	if (IS_ERR(eem_regulator_vproc1)) {
+		eem_error("eem_regulator_vproc1 error %ld\n",
+			PTR_ERR(eem_regulator_vproc1));
+		return PTR_ERR(eem_regulator_vproc1);
 	}
 
 	eem_regulator_vproc2 = devm_regulator_get_optional(&pdev->dev, "proc2");
-	if (!eem_regulator_vproc2) {
-		eem_error("eem_regulator_vproc2 error\n");
-		return -EINVAL;
+	if (IS_ERR(eem_regulator_vproc2)) {
+		eem_error("eem_regulator_vproc2 error %ld\n",
+			PTR_ERR(eem_regulator_vproc2));
+		return PTR_ERR(eem_regulator_vproc2);
 	}
 
 	return ret;
@@ -880,6 +882,9 @@ static int eem_buck_get(struct platform_device *pdev)
 static void eem_buck_set_mode(unsigned int mode)
 {
 	/* set pwm mode for each buck */
+	if (IS_ERR_OR_NULL(eem_regulator_vproc1) ||
+	    IS_ERR_OR_NULL(eem_regulator_vproc2))
+		return;
 	eem_debug("pmic set mode (%d)\n", mode);
 	if (mode) {
 		regulator_set_mode(eem_regulator_vproc1, REGULATOR_MODE_FAST);
@@ -1501,6 +1506,8 @@ static int eem_probe(struct platform_device *pdev)
 #if ENABLE_INIT_TIMER
 	if (ctrl_SN_Enable) {
 		ret = eem_buck_get(pdev);
+		if (ret == -EPROBE_DEFER)
+			return ret;
 		if (ret != 0)
 			eem_error("eem_buck_get failed\n");
 

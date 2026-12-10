@@ -1,4 +1,4 @@
-CONFIG_LOCALVERSION="-VoiceA-v4-no7fix"
+CONFIG_LOCALVERSION="-VoiceA-v4-no7fix2"
 # CONFIG_LOCALVERSION_AUTO is not set
 # CONFIG_FHANDLE is not set
 CONFIG_LOG_BUF_SHIFT=21
@@ -629,7 +629,9 @@ CONFIG_NFT_FIB_IPV6=y
 CONFIG_NFT_BRIDGE_META=y
 CONFIG_NFT_BRIDGE_REJECT=y
 
-# Stage 17-no7fix variant (2026-12-10): Stage 7 REMOVED at
+# Stage 17-no7fix2 variant (2026-12-10): Stage 7 REMOVED at
+# (round 2: + full regulator ERR_PTR hardening after no7fix
+# still black-screened; see NO7FAIL-AUDIT)
 # Hizvoice request for the Stage 17 boot-failure bisection.
 # Stage 7 had added CONFIG_KSM=y + CONFIG_JUMP_LABEL=y here and
 # routed jump_label deferred work onto system_power_efficient_wq

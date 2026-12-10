@@ -6,10 +6,10 @@
 # brands as Voice-A v4 (FinaSU line; v5 will be the Stage 18
 # SukiSU variant). Changes:
 #   - camellia_defconfig: CONFIG_LOCALVERSION "-flyme" ->
-#     "-VoiceA-v4-no7fix" (same place -flyme was set; Makefile
+#     "-VoiceA-v4-no7fix2" (same place -flyme was set; Makefile
 #     EXTRAVERSION=-openela-rc1 and CONFIG_LOCALVERSION_AUTO
 #     untouched). Kernel release becomes
-#     4.14.357-openela-rc1-VoiceA-v4-no7fix (uname -r / banner).
+#     4.14.357-openela-rc1-VoiceA-v4-no7fix2 (uname -r / banner).
 #   - README.md (new at repo root): Voice-A v4 project README
 #     (base, BPF-5.10 Android 17 recipe, Stages 1-16 feature
 #     list with honest per-stage test status, build recipe,
@@ -21,7 +21,7 @@
 #     branding in the packaged anykernel.sh, Stage 17 gates
 #     (defconfig/Makefile/build.sh/README branding proofs,
 #     resolved-.config + kernelrelease proof, built-.config +
-#     utsrelease.h proofs, banner VoiceA-v4-no7fix present + -flyme
+#     utsrelease.h proofs, banner VoiceA-v4-no7fix2 present + -flyme
 #     absent, BPF-daemon spoof strings in image).
 # Spoof interplay (gated, not assumed): the sys.c newuname
 # spoof replaces the release with 5.10.239 for root
@@ -261,7 +261,7 @@
 #
 # Trigger: manual only (workflow_dispatch).
 
-name: "Voice-A v4-no7fix (Phoenix Stage 17 minus Stage 7 + regulator defer fix) DEBUG build (CPU OC EXPERIMENT inherited + Droidspaces + CAKE + BTF + BBG Baseband Guard LSM + NoMount + FinaSU + Governors + Re-Kernel + ramoops + NET + SUSFS, KSM/JUMP_LABEL/WQ-eff REMOVED, camellia)"
+name: "Voice-A v4-no7fix2 (Phoenix Stage 17 minus Stage 7 + round-2 regulator hardening) DEBUG build (CPU OC EXPERIMENT inherited + Droidspaces + CAKE + BTF + BBG Baseband Guard LSM + NoMount + FinaSU + Governors + Re-Kernel + ramoops + NET + SUSFS, KSM/JUMP_LABEL/WQ-eff REMOVED, camellia)"
 
 on:
   workflow_dispatch:
@@ -279,7 +279,7 @@ env:
   CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250928-release/Clang-22.0.0git-20250928.tar.gz
   AK3_SHA: 880c56adb54d6c46062a2fe4242a81a8f0da4d05
   BBG_SHA: 028ff7fd509e2104596da7cc1ef8e6ce2a0c9082
-  ZIP_NAME: AnyKernel3-camellia-VoiceA-v4-no7fix.zip
+  ZIP_NAME: AnyKernel3-camellia-VoiceA-v4-no7fix2.zip
 
 jobs:
   build:
@@ -357,7 +357,7 @@ jobs:
           echo "kernel HEAD: $HEAD_SHA"
           [ "$HEAD_SHA" = "$GITHUB_SHA" ] || { echo "ERROR: kernel HEAD is not the triggering commit $GITHUB_SHA"; exit 1; }
 
-      - name: 4. VERIFY (pre-build) — phoenix recipe + Stage 1+2r4+5+6+8+9+10+11v2+12+13+14+15+16+17 tree present, Stage 7 ABSENT + regulator defer fix present (Stage 17-no7fix variant, OC EXPERIMENT inherited)
+      - name: 4. VERIFY (pre-build) — phoenix recipe + Stage 1+2r4+5+6+8+9+10+11v2+12+13+14+15+16+17 tree present, Stage 7 ABSENT + round-2 regulator hardening present (Stage 17-no7fix2 variant, OC EXPERIMENT inherited)
         run: |
           set -eo pipefail
           # Phoenix BPF 5.10 feature level (Stage 0 gates, unchanged).
@@ -718,10 +718,10 @@ jobs:
           grep -q '#include <net/inet_timewait_sock.h>' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket.c missing inet_timewait_sock.h (nf_socket.h inline needs inet_twsk)"; exit 1; }
           ! grep -q 'dreg:8' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket dreg is a bit-field (nft_parse_register_store takes its address)"; exit 1; }
           echo "Stage 6 NET defconfig gates OK (88 symbols: BBR/fq_codel defaults, IPSet MAX 65534 + 16 types, nftables families + expressions, explicit netfilter deps)"
-          # Stage 17-no7fix: Stage 7 must be ABSENT (defconfig + source).
+          # Stage 17-no7fix2: Stage 7 must be ABSENT (defconfig + source).
           ! grep -q '^CONFIG_KSM=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KSM still =y (Stage 7 not removed)"; exit 1; }
           ! grep -q '^CONFIG_JUMP_LABEL=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_JUMP_LABEL still =y (Stage 7 not removed)"; exit 1; }
-          ! grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_WQ_POWER_EFFICIENT_DEFAULT still =y (no7fix variant must carry zero power-efficient-WQ behaviour)"; exit 1; }
+          ! grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_WQ_POWER_EFFICIENT_DEFAULT still =y (no7fix2 variant must carry zero power-efficient-WQ behaviour)"; exit 1; }
           grep -q 'schedule_delayed_work(work, rate_limit)' kernel/kernel/jump_label.c || { echo "ERROR: jump_label.c Stage 7 1-liner not reverted (schedule_delayed_work form missing)"; exit 1; }
           ! grep -q 'queue_delayed_work(system_power_efficient_wq, work, rate_limit)' kernel/kernel/jump_label.c || { echo "ERROR: jump_label.c still routes to system_power_efficient_wq (Stage 7 1-liner present)"; exit 1; }
           # Regulator defer fix gates (Stage 17 boot-failure root cause:
@@ -731,7 +731,20 @@ jobs:
           grep -q '!IS_ERR_OR_NULL(vcore_reg_id)' kernel/drivers/misc/mediatek/mmdvfs/mmdvfs_pmqos.c || { echo "ERROR: mm_apply_vcore IS_ERR_OR_NULL guard missing (fix absent)"; exit 1; }
           grep -q 'IS_ERR_OR_NULL(g_pmic->reg_vgpu)' kernel/drivers/misc/mediatek/base/power/gpufreq_v1/mt6833/mtk_gpufreq_plat.c || { echo "ERROR: gpufreq voltage-getter IS_ERR_OR_NULL guard missing (fix absent)"; exit 1; }
           grep -q 'IS_ERR_OR_NULL(regulator)' kernel/drivers/regulator/core.c || { echo "ERROR: regulator core IS_ERR_OR_NULL hardening missing (fix absent)"; exit 1; }
-          echo "Stage 17-no7fix gates OK (KSM/JUMP_LABEL/WQ-eff absent, jump_label reverted, regulator defer fix present in mmdvfs+gpufreq+core)"
+          # Round-2 regulator hardening gates (no7fix black-screen audit:
+          # round 1 guarded only get_voltage/is_enabled; 23 other consumer
+          # APIs still dereferenced ERR_PTR handles. EEM + cpufreq DVFS were
+          # the next consumers in the flipped probe order).
+          CORE_GUARDS="$(grep -c 'IS_ERR_OR_NULL(regulator)' kernel/drivers/regulator/core.c)"
+          [ "$CORE_GUARDS" -ge 25 ] || { echo "ERROR: regulator core round-2 guards incomplete ($CORE_GUARDS IS_ERR_OR_NULL(regulator) sites, need >= 25)"; exit 1; }
+          grep -q 'IS_ERR(eem_regulator_vproc1)' kernel/drivers/misc/mediatek/base/power/eem_v2/mt6833/mtk_eem.c || { echo "ERROR: EEM defer-safe buck get missing (round-2 fix absent)"; exit 1; }
+          grep -q 'IS_ERR_OR_NULL(eem_regulator_vproc1)' kernel/drivers/misc/mediatek/base/power/eem_v2/mt6833/mtk_eem.c || { echo "ERROR: EEM set_mode guard missing (round-2 fix absent)"; exit 1; }
+          grep -q 'return PTR_ERR(regulator_proc1);' kernel/drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6833/mtk_cpufreq_platform.c || { echo "ERROR: cpufreq regulator_map PTR_ERR propagation missing (round-2 fix absent)"; exit 1; }
+          grep -q 'if (ret == -EPROBE_DEFER)' kernel/drivers/misc/mediatek/base/power/cpufreq_v1/src/mtk_cpufreq_main.c || { echo "ERROR: cpufreq probe defer on regulator-map failure missing (round-2 fix absent)"; exit 1; }
+          grep -q 'Parse the DT step tables before acquiring the regulator' kernel/drivers/misc/mediatek/mmdvfs/mmdvfs_pmqos.c || { echo "ERROR: mmdvfs step-tables-before-regulator parse missing (round-2 fix absent)"; exit 1; }
+          grep -q 'return PTR_ERR(vcore_reg_id);' kernel/drivers/devfreq/helio-dvfsrc-v3/helio-dvfsrc-ip-v2.c || { echo "ERROR: dvfsrc vcore defer missing (round-2 fix absent)"; exit 1; }
+          grep -q 'IS_ERR_OR_NULL(g_pmic->reg_vsram_gpu)' kernel/drivers/misc/mediatek/base/power/gpufreq_v1/mt6833/mtk_gpufreq_plat.c || { echo "ERROR: gpufreq not-ready IS_ERR_OR_NULL missing (round-2 fix absent)"; exit 1; }
+          echo "Stage 17-no7fix2 gates OK (KSM/JUMP_LABEL/WQ-eff absent, jump_label reverted, round-1+round-2 regulator hardening present: core guards x$CORE_GUARDS, EEM/cpufreq defer-safe, mmdvfs step tables pre-regulator, dvfsrc defer, gpufreq not-ready)"
           # Stage 8 ramoops gates (defconfig + DT source + driver).
           # PSTORE set was already =y before Stage 8; gate it so the
           # node can never ship without its driver (or vice versa).
@@ -1062,21 +1075,21 @@ jobs:
           # LOCALVERSION at the same place -flyme was set
           # (camellia_defconfig line 1), Makefile version
           # components pinned so the release string derivation
-          # 4.14.357-openela-rc1-VoiceA-v4-no7fix is proven, build.sh
+          # 4.14.357-openela-rc1-VoiceA-v4-no7fix2 is proven, build.sh
           # + README branding, and the uname spoof precedence
           # re-proven (branding must not disturb the BPF gate).
-          grep -q '^CONFIG_LOCALVERSION="-VoiceA-v4-no7fix"$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_LOCALVERSION is not -VoiceA-v4 in camellia_defconfig (Stage 17 branding missing)"; exit 1; }
+          grep -q '^CONFIG_LOCALVERSION="-VoiceA-v4-no7fix2"$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_LOCALVERSION is not -VoiceA-v4 in camellia_defconfig (Stage 17 branding missing)"; exit 1; }
           ! grep -q -- '-flyme' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: -flyme still in camellia_defconfig (Stage 17 branding incomplete)"; exit 1; }
           grep -q '^# CONFIG_LOCALVERSION_AUTO is not set$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_LOCALVERSION_AUTO state changed (must stay off; release string must be deterministic)"; exit 1; }
           grep -q '^VERSION = 4$' kernel/Makefile || { echo "ERROR: Makefile VERSION != 4 (release string derivation changed)"; exit 1; }
           grep -q '^PATCHLEVEL = 14$' kernel/Makefile || { echo "ERROR: Makefile PATCHLEVEL != 14 (release string derivation changed)"; exit 1; }
           grep -q '^SUBLEVEL = 357$' kernel/Makefile || { echo "ERROR: Makefile SUBLEVEL != 357 (release string derivation changed)"; exit 1; }
           grep -q '^EXTRAVERSION = -openela-rc1$' kernel/Makefile || { echo "ERROR: Makefile EXTRAVERSION != -openela-rc1 (release string derivation changed)"; exit 1; }
-          grep -q 'ZIPNAME="VoiceA-v4-no7fix-${DATE}.zip"' kernel/build.sh || { echo "ERROR: build.sh ZIPNAME is not VoiceA-v4 (branding incomplete)"; exit 1; }
+          grep -q 'ZIPNAME="VoiceA-v4-no7fix2-${DATE}.zip"' kernel/build.sh || { echo "ERROR: build.sh ZIPNAME is not VoiceA-v4 (branding incomplete)"; exit 1; }
           ! grep -q 'Flyme-' kernel/build.sh || { echo "ERROR: Flyme- zip name still in build.sh (branding incomplete)"; exit 1; }
           test -f kernel/README.md || { echo "ERROR: README.md missing at repo root (Stage 17 README)"; exit 1; }
           grep -q 'Voice-A v4' kernel/README.md || { echo "ERROR: Voice-A v4 branding missing from README.md"; exit 1; }
-          grep -q '4.14.357-openela-rc1-VoiceA-v4-no7fix' kernel/README.md || { echo "ERROR: kernel release string missing from README.md"; exit 1; }
+          grep -q '4.14.357-openela-rc1-VoiceA-v4-no7fix2' kernel/README.md || { echo "ERROR: kernel release string missing from README.md"; exit 1; }
           grep -q 'EXPERIMENT' kernel/README.md || { echo "ERROR: OC EXPERIMENT warning missing from README.md (branding must not promote the OC)"; exit 1; }
           grep -q 'not phone-tested' kernel/README.md || { echo "ERROR: honest test-status wording missing from README.md"; exit 1; }
           # Spoof precedence re-proof: 5.10.239 for the BPF
@@ -1086,7 +1099,7 @@ jobs:
           for d in bpfloader netbpfload netd uprobestats; do
             grep -q "$d" kernel/kernel/sys.c || { echo "ERROR: BPF daemon $d missing from kernel/sys.c spoof/exemption"; exit 1; }
           done
-          echo "Stage 17 Voice-A v4 branding gates OK (LOCALVERSION=-VoiceA-v4-no7fix, -flyme gone, AUTO off, Makefile 4.14.357-openela-rc1 pinned, build.sh + README branded with EXPERIMENT warning, 5.10.239 + SUSFS spoof precedence intact)"
+          echo "Stage 17 Voice-A v4 branding gates OK (LOCALVERSION=-VoiceA-v4-no7fix2, -flyme gone, AUTO off, Makefile 4.14.357-openela-rc1 pinned, build.sh + README branded with EXPERIMENT warning, 5.10.239 + SUSFS spoof precedence intact)"
 
       - name: 5. Clone FinaSU @ pin, apply 4.14 compat patch, link driver
         run: |
@@ -1188,12 +1201,12 @@ jobs:
             grep -q "^CONFIG_${sym}=y$" out/.config || { echo "ERROR: Stage6 derived CONFIG_${sym} not =y in resolved .config"; exit 1; }
           done
           echo "Stage 6 NET resolved-.config gates OK (DEFAULT_TCP_CONG=bbr, DEFAULT_NET_SCH=fq_codel, IP_SET_MAX=65534, all NET + derived symbols =y)"
-          echo "Stage 17-no7fix resolved .config (Stage 7 absent):"
+          echo "Stage 17-no7fix2 resolved .config (Stage 7 absent):"
           grep -E '^CONFIG_(KSM|WQ_POWER_EFFICIENT_DEFAULT|JUMP_LABEL)=' out/.config || true
           ! grep -q '^CONFIG_KSM=y$' out/.config || { echo "ERROR: CONFIG_KSM resolved =y (Stage 7 not removed)"; exit 1; }
           ! grep -q '^CONFIG_JUMP_LABEL=y$' out/.config || { echo "ERROR: CONFIG_JUMP_LABEL resolved =y (Stage 7 not removed)"; exit 1; }
           ! grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' out/.config || { echo "ERROR: CONFIG_WQ_POWER_EFFICIENT_DEFAULT resolved =y"; exit 1; }
-          echo "Stage 17-no7fix resolved-.config gates OK (KSM/JUMP_LABEL/WQ-eff all off)"
+          echo "Stage 17-no7fix2 resolved-.config gates OK (KSM/JUMP_LABEL/WQ-eff all off)"
           echo "Stage 8 resolved .config (PSTORE):"
           grep -E '^CONFIG_(PSTORE|PSTORE_RAM|PSTORE_CONSOLE|PSTORE_PMSG|PSTORE_FTRACE)=' out/.config || true
           for sym in PSTORE PSTORE_RAM PSTORE_CONSOLE PSTORE_PMSG; do
@@ -1260,12 +1273,12 @@ jobs:
           echo "Stage 15 Droidspaces resolved-.config gates OK (full set + derived =y, SYSVIPC/CFS_BANDWIDTH/CGROUP_PIDS/DEVTMPFS_MOUNT held off, MEMCG_SWAP on)"
           echo "Stage 17 resolved .config (branding):"
           grep -E '^CONFIG_(LOCALVERSION|LOCALVERSION_AUTO)=' out/.config || true
-          grep -q '^CONFIG_LOCALVERSION="-VoiceA-v4-no7fix"$' out/.config || { echo "ERROR: CONFIG_LOCALVERSION is not -VoiceA-v4 in resolved .config (branding dropped)"; exit 1; }
+          grep -q '^CONFIG_LOCALVERSION="-VoiceA-v4-no7fix2"$' out/.config || { echo "ERROR: CONFIG_LOCALVERSION is not -VoiceA-v4 in resolved .config (branding dropped)"; exit 1; }
           ! grep -q '^CONFIG_LOCALVERSION_AUTO=y$' out/.config || { echo "ERROR: CONFIG_LOCALVERSION_AUTO resolved on (release string would gain a git suffix)"; exit 1; }
           KREL="$(make -s O=out ARCH=arm64 kernelrelease)"
           echo "kernelrelease: $KREL"
-          [ "$KREL" = "4.14.357-openela-rc1-VoiceA-v4-no7fix" ] || { echo "ERROR: kernelrelease $KREL != 4.14.357-openela-rc1-VoiceA-v4-no7fix"; exit 1; }
-          echo "Stage 17 Voice-A v4 resolved-.config gates OK (LOCALVERSION=-VoiceA-v4-no7fix, AUTO off, kernelrelease 4.14.357-openela-rc1-VoiceA-v4-no7fix)"
+          [ "$KREL" = "4.14.357-openela-rc1-VoiceA-v4-no7fix2" ] || { echo "ERROR: kernelrelease $KREL != 4.14.357-openela-rc1-VoiceA-v4-no7fix2"; exit 1; }
+          echo "Stage 17 Voice-A v4 resolved-.config gates OK (LOCALVERSION=-VoiceA-v4-no7fix2, AUTO off, kernelrelease 4.14.357-openela-rc1-VoiceA-v4-no7fix2)"
 
           # FinaSU preinit needs installed UAPI headers (Stage 2 r4
           # recipe); KSU_REQUIRE_PREINIT=1 makes a missing header dir
@@ -1308,11 +1321,11 @@ jobs:
           echo ".config phoenix gates OK (eBPF set, FTS8722 on)"
           # Stage 17 branding (post-build): built .config and
           # the generated utsrelease.h must carry VoiceA-v4.
-          grep -q '^CONFIG_LOCALVERSION="-VoiceA-v4-no7fix"$' kernel/out/.config || { echo "ERROR: CONFIG_LOCALVERSION is not -VoiceA-v4 in built .config"; exit 1; }
+          grep -q '^CONFIG_LOCALVERSION="-VoiceA-v4-no7fix2"$' kernel/out/.config || { echo "ERROR: CONFIG_LOCALVERSION is not -VoiceA-v4 in built .config"; exit 1; }
           ! grep -q '^CONFIG_LOCALVERSION_AUTO=y$' kernel/out/.config || { echo "ERROR: CONFIG_LOCALVERSION_AUTO on in built .config"; exit 1; }
-          grep -q '4.14.357-openela-rc1-VoiceA-v4-no7fix' kernel/out/include/generated/utsrelease.h || { echo "ERROR: utsrelease.h does not carry 4.14.357-openela-rc1-VoiceA-v4-no7fix"; exit 1; }
+          grep -q '4.14.357-openela-rc1-VoiceA-v4-no7fix2' kernel/out/include/generated/utsrelease.h || { echo "ERROR: utsrelease.h does not carry 4.14.357-openela-rc1-VoiceA-v4-no7fix2"; exit 1; }
           ! grep -q -- '-flyme' kernel/out/include/generated/utsrelease.h || { echo "ERROR: -flyme still in utsrelease.h"; exit 1; }
-          echo "Stage 17 Voice-A v4 post-build gates OK (built .config LOCALVERSION=-VoiceA-v4-no7fix, utsrelease.h 4.14.357-openela-rc1-VoiceA-v4-no7fix, -flyme absent)"
+          echo "Stage 17 Voice-A v4 post-build gates OK (built .config LOCALVERSION=-VoiceA-v4-no7fix2, utsrelease.h 4.14.357-openela-rc1-VoiceA-v4-no7fix2, -flyme absent)"
           # FinaSU + SUSFS gates (SUSFS stays live; tracepoint backend).
           for sym in KSU KSU_HOOK_TRACEPOINT EXT4_FS OVERLAY_FS KALLSYMS_ALL KPROBES \
                      KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
@@ -1378,7 +1391,7 @@ jobs:
           test -f kernel/out/net/netfilter/ipset/ip_set.o || { echo "ERROR: ip_set.o missing from build output"; exit 1; }
           test -f kernel/out/net/netfilter/nf_tables.o || { echo "ERROR: nf_tables.o missing from build output"; exit 1; }
           echo ".config Stage 6 NET gates OK (BBR default, fq_codel default, IPSet MAX 65534, nftables on; tcp_bbr/sch_fq_codel/sch_fq/ip_set/nf_tables objects built)"
-          # Stage 17-no7fix gates (post-build): Stage 7 objects must be absent.
+          # Stage 17-no7fix2 gates (post-build): Stage 7 objects must be absent.
           ! grep -q '^CONFIG_KSM=y$' kernel/out/.config || { echo "ERROR: CONFIG_KSM on in built .config"; exit 1; }
           ! grep -q '^CONFIG_JUMP_LABEL=y$' kernel/out/.config || { echo "ERROR: CONFIG_JUMP_LABEL on in built .config"; exit 1; }
           ! grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' kernel/out/.config || { echo "ERROR: CONFIG_WQ_POWER_EFFICIENT_DEFAULT on in built .config"; exit 1; }
@@ -1386,7 +1399,7 @@ jobs:
           test ! -f kernel/out/kernel/jump_label.o || { echo "ERROR: jump_label.o built (JUMP_LABEL not off)"; exit 1; }
           grep -q 'if (IS_ERR(vcore_reg_id))' kernel/drivers/misc/mediatek/mmdvfs/mmdvfs_pmqos.c || { echo "ERROR: mmdvfs regulator fix missing post-build"; exit 1; }
           grep -q 'IS_ERR_OR_NULL(regulator)' kernel/drivers/regulator/core.c || { echo "ERROR: regulator core hardening missing post-build"; exit 1; }
-          echo "Stage 17-no7fix post-build gates OK (no ksm.o, no jump_label.o, regulator fix present)"
+          echo "Stage 17-no7fix2 post-build gates OK (no ksm.o, no jump_label.o, regulator fix present)"
           # Stage 8 ramoops gates (post-build: built .config, ram.o,
           # and the built DTB decompiled — the delivery proof starts
           # here and is repeated on the packaged dtb.img in step 9).
@@ -1761,14 +1774,14 @@ jobs:
           banner = m.group(0).decode()
           print("banner:", banner)
           assert "4.14.357-openela-rc1" in banner, "banner mismatch: wrong base"
-          assert "4.14.357-openela-rc1-VoiceA-v4-no7fix" in banner, "banner mismatch: VoiceA-v4-no7fix branding missing from kernel banner"
+          assert "4.14.357-openela-rc1-VoiceA-v4-no7fix2" in banner, "banner mismatch: VoiceA-v4-no7fix2 branding missing from kernel banner"
           assert "-flyme" not in banner, "banner still carries -flyme (branding incomplete)"
-          assert b"VoiceA-v4-no7fix" in raw, "VoiceA-v4-no7fix string not in image"
+          assert b"VoiceA-v4-no7fix2" in raw, "VoiceA-v4-no7fix2 string not in image"
           assert b"5.10.239" in raw, "5.10.239 spoof string not in image"
           assert b"bpfloader" in raw, "bpfloader spoof comm string not in image"
           assert b"netbpfload" in raw, "netbpfload spoof comm string not in image"
           assert b"uprobestats" in raw, "uprobestats exemption comm string not in image"
-          print("Stage 17 image gates OK (banner 4.14.357-openela-rc1-VoiceA-v4-no7fix, -flyme absent, 5.10.239 + BPF-daemon spoof strings present)")
+          print("Stage 17 image gates OK (banner 4.14.357-openela-rc1-VoiceA-v4-no7fix2, -flyme absent, 5.10.239 + BPF-daemon spoof strings present)")
           ksu = raw.count(b"KernelSU")
           print("KernelSU string hits:", ksu)
           assert ksu > 100, "too few KernelSU strings (driver did not build in)"
@@ -1805,7 +1818,7 @@ jobs:
           print("NET image strings OK (fq_codel, ip_set, nf_tables)")
           assert b"pages_shared" not in raw, "pages_shared string in image (ksm.o built in; Stage 7 not removed)"
           assert b"pages_sharing" not in raw, "pages_sharing string in image (ksm.o built in; Stage 7 not removed)"
-          print("Stage 17-no7fix image strings OK (no KSM sysfs strings)")
+          print("Stage 17-no7fix2 image strings OK (no KSM sysfs strings)")
           # pstore file names (console-ramoops-0 etc.) are built at
           # runtime in fs/pstore/inode.c ("%s-%s-%lld" over
           # pstore_type_names + psi name), so no "console-ramoops"
@@ -1896,8 +1909,8 @@ jobs:
           # scaffold change fails loudly instead of silently
           # shipping unbranded.
           grep -q '^kernel.string=' AnyKernel3/anykernel.sh || { echo "ERROR: kernel.string line missing from AK3 anykernel.sh (scaffold changed)"; exit 1; }
-          sed -i 's|^kernel.string=.*|kernel.string=Voice-A v4-no7fix for camellia (Phoenix Stage 17 minus Stage 7 + regulator fix, DEBUG - OC EXPERIMENT inherited, not phone-tested)|' AnyKernel3/anykernel.sh
-          grep -q '^kernel.string=Voice-A v4-no7fix for camellia' AnyKernel3/anykernel.sh || { echo "ERROR: kernel.string branding did not take in anykernel.sh"; exit 1; }
+          sed -i 's|^kernel.string=.*|kernel.string=Voice-A v4-no7fix2 for camellia (Phoenix Stage 17 minus Stage 7 + regulator fix, DEBUG - OC EXPERIMENT inherited, not phone-tested)|' AnyKernel3/anykernel.sh
+          grep -q '^kernel.string=Voice-A v4-no7fix2 for camellia' AnyKernel3/anykernel.sh || { echo "ERROR: kernel.string branding did not take in anykernel.sh"; exit 1; }
           echo "Stage 17 AK3 branding OK (kernel.string=Voice-A v4 in packaged anykernel.sh)"
           cp kernel/out/arch/arm64/boot/Image.gz AnyKernel3/
           cp kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb AnyKernel3/dtb.img
@@ -1947,7 +1960,7 @@ jobs:
         run: |
           set -eo pipefail
           SHORT_SHA="$(git -C kernel rev-parse --short=7 HEAD)"
-          TAG="phoenix-debug-$(date -u +%Y%m%d)-${SHORT_SHA}-s17no7fix"
+          TAG="phoenix-debug-$(date -u +%Y%m%d)-${SHORT_SHA}-s17no7fix2"
           ZIP_SHA256="$(cut -d' ' -f1 "$ZIP_NAME.sha256")"
           DTB_SHA256="$(cut -d' ' -f1 dtb.img.sha256)"
           DTB_SIZE="$(stat -c%s AnyKernel3/dtb.img)"
@@ -1958,17 +1971,17 @@ jobs:
           BTF_IDS="$(grep -o 'verified [0-9]* BTF ids' btf-check.txt)"
           IMG_SIZE="$(stat -c%s kernel/out/arch/arm64/boot/Image.gz)"
           cat > release-notes.md <<EOF
-          ## DEBUG BUILD — Voice-A v4-no7fix (Phoenix Stage 17 minus Stage 7 + regulator defer fix) — not yet phone-tested
+          ## DEBUG BUILD — Voice-A v4-no7fix2 (Phoenix Stage 17 minus Stage 7 + round-2 regulator hardening) — not yet phone-tested
 
           **OC EXPERIMENT inherited — read first.** Branding changes no code, so this build carries the Stage 16 CPU overclock (A76 2.5 GHz / A55 2.3 GHz at stock voltage, FY segment only). **No overclock build has ever passed a phone test on camellia.** Expect possible crashes, freezes or reboots under load — that is the experiment's known failure mode (the capped-voltage wall), not a brick: fastboot/recovery survive, and the fallback below restores stock clocks. Do not use this as a daily driver until the phone test below passes. Thermal hard caps are unchanged (117C sysrst, 85C skin target, Stage 5 gaming trips). GPU clocks are stock.
 
-          Voice-A v4-no7fix for camellia (Redmi Note 10 5G): cumulative Stage 17 (Stages 5-16: RAM/Gaming/fast-charge packs, NET, ramoops, Re-Kernel, Governors, FinaSU 33174 + SUSFS v2.3.0, NoMount, BBG, BTF, CAKE, Droidspaces configs with SYSVIPC held, CPU OC EXPERIMENT) with **Stage 7 removed** (KSM, CONFIG_JUMP_LABEL, jump_label power-efficient-WQ routing, WQ_POWER_EFFICIENT_DEFAULT all off) **plus the regulator defer fix** for the Stage 17 boot failure (mmdvfs/gpufreq/regulator-core: regulator_get ERR_PTR is now propagated/guarded instead of dereferenced — root cause of the cb37f79 black-screen, see STAGE17-BOOTFAIL). This build tests both variables together; if it boots, a follow-up build can restore Stage 7 with the fix to confirm Stage 7 was innocent. Fallback: **the phone-proven Stage 5 fast-charge zip** (pre-release phoenix-debug-20261209-a9bb2801-s5charge) or the boot-pre-s17 backup image (this build carries dtb.img like Stage 17; Stage 5 zip does not, so full revert = restore the backup). This is a debug build: CI build + VERIFY gates only. **Not a release until the phone test below passes.** Back up the current boot image before flashing. Manager: FinaSU stays — keep the FinaSU v1.5.0 manager (me.yuki.fina) installed.
+          Voice-A v4-no7fix2 for camellia (Redmi Note 10 5G): cumulative Stage 17 (Stages 5-16: RAM/Gaming/fast-charge packs, NET, ramoops, Re-Kernel, Governors, FinaSU 33174 + SUSFS v2.3.0, NoMount, BBG, BTF, CAKE, Droidspaces configs with SYSVIPC held, CPU OC EXPERIMENT) with **Stage 7 removed** (KSM, CONFIG_JUMP_LABEL, jump_label power-efficient-WQ routing, WQ_POWER_EFFICIENT_DEFAULT all off) **plus the round-1 regulator defer fix and the round-2 regulator hardening** for the Stage 17/no7fix boot failures. Round 1 (bac5bf3) propagated/guarded the mmdvfs+gpufreq ERR_PTR handles but still black-screened: the round-2 audit found 23 further regulator consumer APIs dereferencing unguarded, with EEM (regulator_set_mode on ERR_PTR) and cpufreq DVFS (regulator_set_voltage on ERR_PTR after the regulator-map failure destroyed -EPROBE_DEFER) as the next consumers in the flipped probe order, plus a fix-introduced race where a deferred mmdvfs probe could leave the display mmclk steps at zero. Round 2 closes the whole class: IS_ERR_OR_NULL guards on all regulator consumer APIs in core, defer-safe EEM buck acquisition, cpufreq PTR_ERR propagation + probe defer, mmdvfs DT step tables parsed before regulator acquisition, dvfsrc defer, gpufreq not-ready NULL guard. Stage 7 remains removed, so this build still tests both variables; if it boots, a follow-up build can restore Stage 7 with the hardening to confirm Stage 7 was innocent. Fallback: **the phone-proven Stage 5 fast-charge zip** (pre-release phoenix-debug-20261209-a9bb2801-s5charge) or the boot-pre-s17 backup image (this build carries dtb.img like Stage 17; Stage 5 zip does not, so full revert = restore the backup). This is a debug build: CI build + VERIFY gates only. **Not a release until the phone test below passes.** Back up the current boot image before flashing. Manager: FinaSU stays — keep the FinaSU v1.5.0 manager (me.yuki.fina) installed.
 
           - Zip: \`$ZIP_NAME\`
           - SHA-256: \`$ZIP_SHA256\`
           - DTB (dtb.img in zip): SHA-256 \`$DTB_SHA256\`, $DTB_SIZE bytes (built mt6833.dtb, decompiled and gated in CI: ramoops@60000000 + __symbols__; dts unchanged from Stage 12)
-          - Kernel release string: 4.14.357-openela-rc1-VoiceA-v4-no7fix (banner + utsrelease.h gated in CI; BPF daemons still see 5.10.239 — see below)
-          - Kernel commit: \`$GITHUB_SHA\` (phoenix base: aLpHa-Git-69 flyme @ a61b2f5c + Stage 0 fixes + Stage 1 SUSFS + Stage 2 FinaSU r4 + Stage 5 packs + Stage 6 NET + Stage 8 ramoops + Stage 9 Re-Kernel + Stage 10 Governors + Stage 11 v1 FinaSU restore + Stage 11 v2 NoMount + Stage 12 BBG + Stage 13 BTF + Stage 14 CAKE + Stage 15 Droidspaces + Stage 16 CPU OC EXPERIMENT + Stage 17 Voice-A v4 branding + Stage 17-no7fix variant: Stage 7 removed, regulator defer fix)
+          - Kernel release string: 4.14.357-openela-rc1-VoiceA-v4-no7fix2 (banner + utsrelease.h gated in CI; BPF daemons still see 5.10.239 — see below)
+          - Kernel commit: \`$GITHUB_SHA\` (phoenix base: aLpHa-Git-69 flyme @ a61b2f5c + Stage 0 fixes + Stage 1 SUSFS + Stage 2 FinaSU r4 + Stage 5 packs + Stage 6 NET + Stage 8 ramoops + Stage 9 Re-Kernel + Stage 10 Governors + Stage 11 v1 FinaSU restore + Stage 11 v2 NoMount + Stage 12 BBG + Stage 13 BTF + Stage 14 CAKE + Stage 15 Droidspaces + Stage 16 CPU OC EXPERIMENT + Stage 17 Voice-A v4 branding + Stage 17-no7fix2 variant: Stage 7 removed, round-1+round-2 regulator hardening)
           - Toolchain: ZyC Clang 22.0.0git-20250928 (LLVM=1, upstream build.sh recipe); BTF encoder: $PAHOLE_VERSION (built from source, pinned v1.22; jammy-updates dwarves is 1.25, whose BTF_KIND_FLOAT output the BTF parser of this tree rejects; version-gated 1.16..1.23 in CI)
           - BTF evidence (CI): $BTF_INFO; $BTF_IDS (resolver --check clean on the linked vmlinux); Image.gz $IMG_SIZE bytes (Stage 12: 13212020 — growth is the .BTF section; DWARF is not shipped)
           - Build run: $RUN_URL
@@ -1976,12 +1989,12 @@ jobs:
           ### Full list of changes in this build
 
           Stage 17 Voice-A v4 branding (new in this build — the only delta vs Stage 16 a518546):
-          - CONFIG_LOCALVERSION "-flyme" -> "-VoiceA-v4-no7fix" in arch/arm64/configs/camellia_defconfig (the same place -flyme was set; Makefile EXTRAVERSION=-openela-rc1 and CONFIG_LOCALVERSION_AUTO off are untouched). Kernel release string becomes 4.14.357-openela-rc1-VoiceA-v4-no7fix. This tree is the FinaSU variant of the phoenix line, so it brands as Voice-A v4; v5 will be the Stage 18 SukiSU variant.
+          - CONFIG_LOCALVERSION "-flyme" -> "-VoiceA-v4-no7fix2" in arch/arm64/configs/camellia_defconfig (the same place -flyme was set; Makefile EXTRAVERSION=-openela-rc1 and CONFIG_LOCALVERSION_AUTO off are untouched). Kernel release string becomes 4.14.357-openela-rc1-VoiceA-v4-no7fix2. This tree is the FinaSU variant of the phoenix line, so it brands as Voice-A v4; v5 will be the Stage 18 SukiSU variant.
           - README.md added at the repo root: the Voice-A v4 project README (base + BPF-5.10 Android 17 recipe, Stages 1–16 feature list with honest per-stage test status, ZyC Clang 22 build recipe, fallback chain, house rules, credits). The stock kernel README file is untouched.
-          - build.sh local zip name "Flyme-..." -> "VoiceA-v4-..." (local shortcut naming only). CI packaging: zip renamed AnyKernel3-camellia-VoiceA-v4-no7fix.zip and the packaged AK3 anykernel.sh kernel.string branded "Voice-A v4 for camellia (Phoenix Stage 17 branding, DEBUG - OC EXPERIMENT inherited, not phone-tested)" so recovery shows the brand at flash time.
+          - build.sh local zip name "Flyme-..." -> "VoiceA-v4-..." (local shortcut naming only). CI packaging: zip renamed AnyKernel3-camellia-VoiceA-v4-no7fix2.zip and the packaged AK3 anykernel.sh kernel.string branded "Voice-A v4 for camellia (Phoenix Stage 17 branding, DEBUG - OC EXPERIMENT inherited, not phone-tested)" so recovery shows the brand at flash time.
           - Spoof interplay (gated, not assumed): LOCALVERSION changes only the built-in release string. kernel/sys.c newuname still replaces the release with 5.10.239 for root bpfloader/netbpfload/netd, and the SUSFS uname spoof still applies to everything else with the BPF daemons (incl. uprobestats) exempt — so the Android 17 BPF gate and SUSFS uname handling are unaffected by the rename. CI gates the spoof source pre-build and the 5.10.239 + daemon comm strings in the built image post-build.
           - Zero functional changes: no driver, config-feature, DT, or code change beyond the LOCALVERSION string, README, build.sh zip name, workflow naming/gates and AK3 kernel.string. No panel/screen driver changes; SUSFS v2.3.0 and FinaSU fbf8e003 (33174) unchanged; no -O3.
-          - CI gates (new): defconfig LOCALVERSION exact + -flyme absent + AUTO off, Makefile 4/14/357/-openela-rc1 pinned, build.sh + README branding proofs (incl. EXPERIMENT + not-phone-tested wording), spoof precedence re-proof, resolved-.config LOCALVERSION + make kernelrelease == 4.14.357-openela-rc1-VoiceA-v4-no7fix, built-.config + utsrelease.h proofs, banner contains VoiceA-v4-no7fix with -flyme absent, AK3 kernel.string branding gate — plus all Stage 16/15/14/13/12/11v2/10/9/8/7/6/5 preservation gates and the dtb.img delivery gates carried forward.
+          - CI gates (new): defconfig LOCALVERSION exact + -flyme absent + AUTO off, Makefile 4/14/357/-openela-rc1 pinned, build.sh + README branding proofs (incl. EXPERIMENT + not-phone-tested wording), spoof precedence re-proof, resolved-.config LOCALVERSION + make kernelrelease == 4.14.357-openela-rc1-VoiceA-v4-no7fix2, built-.config + utsrelease.h proofs, banner contains VoiceA-v4-no7fix2 with -flyme absent, AK3 kernel.string branding gate — plus all Stage 16/15/14/13/12/11v2/10/9/8/7/6/5 preservation gates and the dtb.img delivery gates carried forward.
 
           Stage 16 CPU OC EXPERIMENT (unchanged from Stage 16 a518546, CI-gated — the EXPERIMENT warning above applies in full):
           - FY-segment tops at stock voltage: A76 (cpu6-7) 2203000 -> 2500000 @ 105000 (1.0500V), A55 (cpu0-5) 2000000 -> 2300000 @ 100000 (1.0000V), in mtk_cpufreq_opp_table.h + mtk_cpufreq_opp_pv_table.h (cpufreq_v1 mt6833 consumer tables; policy max = opp_tbl[0], MCUPM pv record edited consistently). All lower ladder steps, every voltage (144 VOLT defines, max 105000), B20G/B24G segments and CCI unchanged. GPU stock (GPUOP 1068000). Thermal caps untouched: tzcpu sysrst 117000, CLCTM skin 85000, TRIP_1 68000, ATM 78000.
@@ -2014,8 +2027,8 @@ jobs:
 
           Before flashing: back up the current boot image (TWRP boot backup or dd); keep the FinaSU v1.5.0 manager installed; verify this zip's SHA-256 against the release asset digest; keep the Stage 16 zip + Stage 15 zip + Stage 5 zip + boot backup on phone storage; after flashing, grab a bugreport within ~10 minutes of boot.
 
-          - [ ] Boot: boots to home, no reboot loop; recovery shows the Voice-A v4-no7fix kernel.string at flash time; display 60/90 Hz switching, touch, fingerprint, cameras, audio, telephony all normal
-          - [ ] Branding live: uname -r in a root shell (and Settings → About phone → Kernel version) shows 4.14.357-openela-rc1-VoiceA-v4-no7fix (no -flyme anywhere); /proc/version banner matches
+          - [ ] Boot: boots to home, no reboot loop; recovery shows the Voice-A v4-no7fix2 kernel.string at flash time; display 60/90 Hz switching, touch, fingerprint, cameras, audio, telephony all normal
+          - [ ] Branding live: uname -r in a root shell (and Settings → About phone → Kernel version) shows 4.14.357-openela-rc1-VoiceA-v4-no7fix2 (no -flyme anywhere); /proc/version banner matches
           - [ ] BPF gate intact (the branding risk check): logcat/dmesg show no new bpfloader/netbpfload/netd errors vs the Stage 16 baseline — the daemons must still see 5.10.239 while uname -r shows VoiceA-v4; bugreport BPF sections clean (no bpfloader failures, netd starts normally)
           - [ ] FinaSU root regression: manager shows Working 33174 (not Unsupported — crowning intact); root grant prompt + su shell work, allowlist intact; modules mounted and active after reboot (LSPosed/Zygisk Next chain)
           - [ ] SUSFS Pass 3 spot-checks: sus_path, kstat, uname spoof (a SUSFS uname rule, if set, applies to normal apps but must NOT change what bpfloader/netd see), cmdline spoof, kallsyms hide, SELinux hide

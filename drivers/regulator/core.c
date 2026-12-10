@@ -2167,6 +2167,9 @@ static int _regulator_do_enable(struct regulator_dev *rdev)
 /* locks held by regulator_enable() */
 static int _regulator_enable(struct regulator_dev *rdev)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	int ret;
 
 	lockdep_assert_held_once(&rdev->mutex);
@@ -2214,6 +2217,9 @@ static int _regulator_enable(struct regulator_dev *rdev)
  */
 int regulator_enable(struct regulator *regulator)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	struct regulator_dev *rdev = regulator->rdev;
 	int ret = 0;
 
@@ -2348,6 +2354,9 @@ EXPORT_SYMBOL_GPL(regulator_disable);
 /* locks held by regulator_force_disable() */
 static int _regulator_force_disable(struct regulator_dev *rdev)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	int ret = 0;
 
 	lockdep_assert_held_once(&rdev->mutex);
@@ -2452,6 +2461,9 @@ static void regulator_disable_work(struct work_struct *work)
  */
 int regulator_disable_deferred(struct regulator *regulator, int ms)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	struct regulator_dev *rdev = regulator->rdev;
 
 	if (regulator->always_on)
@@ -2557,6 +2569,12 @@ EXPORT_SYMBOL_GPL(regulator_is_enabled);
  */
 int regulator_count_voltages(struct regulator *regulator)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	struct regulator_dev	*rdev = regulator->rdev;
 
 	if (rdev->desc->n_voltages)
@@ -2581,6 +2599,9 @@ EXPORT_SYMBOL_GPL(regulator_count_voltages);
  */
 int regulator_list_voltage(struct regulator *regulator, unsigned selector)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	return _regulator_list_voltage(regulator, selector, 1);
 }
 EXPORT_SYMBOL_GPL(regulator_list_voltage);
@@ -2594,6 +2615,9 @@ EXPORT_SYMBOL_GPL(regulator_list_voltage);
  */
 struct regmap *regulator_get_regmap(struct regulator *regulator)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return ERR_PTR(-EINVAL);
+
 	struct regmap *map = regulator->rdev->regmap;
 
 	return map ? map : ERR_PTR(-EOPNOTSUPP);
@@ -2618,6 +2642,9 @@ int regulator_get_hardware_vsel_register(struct regulator *regulator,
 					 unsigned *vsel_reg,
 					 unsigned *vsel_mask)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	struct regulator_dev *rdev = regulator->rdev;
 	const struct regulator_ops *ops = rdev->desc->ops;
 
@@ -2645,6 +2672,9 @@ EXPORT_SYMBOL_GPL(regulator_get_hardware_vsel_register);
 int regulator_list_hardware_vsel(struct regulator *regulator,
 				 unsigned selector)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	struct regulator_dev *rdev = regulator->rdev;
 	const struct regulator_ops *ops = rdev->desc->ops;
 
@@ -2666,6 +2696,9 @@ EXPORT_SYMBOL_GPL(regulator_list_hardware_vsel);
  */
 unsigned int regulator_get_linear_step(struct regulator *regulator)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return 0;
+
 	struct regulator_dev *rdev = regulator->rdev;
 
 	return rdev->desc->uV_step;
@@ -2684,6 +2717,9 @@ EXPORT_SYMBOL_GPL(regulator_get_linear_step);
 int regulator_is_supported_voltage(struct regulator *regulator,
 				   int min_uV, int max_uV)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	struct regulator_dev *rdev = regulator->rdev;
 	int i, voltages, ret;
 
@@ -3077,6 +3113,9 @@ EXPORT_SYMBOL_GPL(regulator_set_voltage);
 int regulator_set_voltage_time(struct regulator *regulator,
 			       int old_uV, int new_uV)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	struct regulator_dev *rdev = regulator->rdev;
 	const struct regulator_ops *ops = rdev->desc->ops;
 	int old_sel = -1;
@@ -3156,6 +3195,9 @@ EXPORT_SYMBOL_GPL(regulator_set_voltage_time_sel);
  */
 int regulator_sync_voltage(struct regulator *regulator)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	struct regulator_dev *rdev = regulator->rdev;
 	int ret, min_uV, max_uV;
 
@@ -3283,6 +3325,9 @@ EXPORT_SYMBOL_GPL(regulator_get_voltage);
 int regulator_set_current_limit(struct regulator *regulator,
 			       int min_uA, int max_uA)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	struct regulator_dev *rdev = regulator->rdev;
 	int ret;
 
@@ -3335,6 +3380,9 @@ out:
  */
 int regulator_get_current_limit(struct regulator *regulator)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	return _regulator_get_current_limit(regulator->rdev);
 }
 EXPORT_SYMBOL_GPL(regulator_get_current_limit);
@@ -3352,6 +3400,9 @@ EXPORT_SYMBOL_GPL(regulator_get_current_limit);
  */
 int regulator_set_mode(struct regulator *regulator, unsigned int mode)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	struct regulator_dev *rdev = regulator->rdev;
 	int ret;
 	int regulator_curr_mode;
@@ -3411,6 +3462,9 @@ out:
  */
 unsigned int regulator_get_mode(struct regulator *regulator)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return 0;
+
 	return _regulator_get_mode(regulator->rdev);
 }
 EXPORT_SYMBOL_GPL(regulator_get_mode);
@@ -3444,6 +3498,9 @@ out:
 int regulator_get_error_flags(struct regulator *regulator,
 				unsigned int *flags)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	return _regulator_get_error_flags(regulator->rdev, flags);
 }
 EXPORT_SYMBOL_GPL(regulator_get_error_flags);
@@ -3476,6 +3533,9 @@ EXPORT_SYMBOL_GPL(regulator_get_error_flags);
  */
 int regulator_set_load(struct regulator *regulator, int uA_load)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	struct regulator_dev *rdev = regulator->rdev;
 	int ret;
 
@@ -3501,6 +3561,9 @@ EXPORT_SYMBOL_GPL(regulator_set_load);
  */
 int regulator_allow_bypass(struct regulator *regulator, bool enable)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	struct regulator_dev *rdev = regulator->rdev;
 	int ret = 0;
 
@@ -3550,6 +3613,9 @@ EXPORT_SYMBOL_GPL(regulator_allow_bypass);
 int regulator_register_notifier(struct regulator *regulator,
 			      struct notifier_block *nb)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	return blocking_notifier_chain_register(&regulator->rdev->notifier,
 						nb);
 }
@@ -3565,6 +3631,9 @@ EXPORT_SYMBOL_GPL(regulator_register_notifier);
 int regulator_unregister_notifier(struct regulator *regulator,
 				struct notifier_block *nb)
 {
+	if (IS_ERR_OR_NULL(regulator))
+		return -EINVAL;
+
 	return blocking_notifier_chain_unregister(&regulator->rdev->notifier,
 						  nb);
 }

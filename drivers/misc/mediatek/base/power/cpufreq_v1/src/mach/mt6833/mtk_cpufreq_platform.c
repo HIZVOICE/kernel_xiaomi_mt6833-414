@@ -578,25 +578,25 @@ int mt_cpufreq_regulator_map(struct platform_device *pdev)
 	regulator_proc1 = devm_regulator_get_optional(&pdev->dev, "proc1");
 	if (GEN_DB_ON(IS_ERR(regulator_proc1), "vproc1 Get Failed")) {
 		tag_pr_info("@@6vbuck1 Get Failed\n");
-		return -ENODEV;
+		return PTR_ERR(regulator_proc1);
 	}
 
 	regulator_proc2 = devm_regulator_get_optional(&pdev->dev, "proc2");
 	if (GEN_DB_ON(IS_ERR(regulator_proc2), "6vbuck3 Get Failed")) {
 		tag_pr_info("@@6vbuck3 Get Failed\n");
-		return -ENODEV;
+		return PTR_ERR(regulator_proc2);
 	}
 
 	regulator_sram1 = devm_regulator_get_optional(&pdev->dev, "sram_proc1");
 	if (GEN_DB_ON(IS_ERR(regulator_sram1), "vsram_proc1 Get Failed")) {
 		tag_pr_info("@@vsram1 Get Failed\n");
-		return -ENODEV;
+		return PTR_ERR(regulator_sram1);
 	}
 
 	regulator_sram2 = devm_regulator_get_optional(&pdev->dev, "sram_proc2");
 	if (GEN_DB_ON(IS_ERR(regulator_sram2), "vsram_proc2 Get Failed")) {
 		tag_pr_info("@@vsram2 Get Failed\n");
-		return -ENODEV;
+		return PTR_ERR(regulator_sram2);
 	}
 	pmic_ready_flag = 1;
 	tag_pr_info("@@regulator map success!!\n");

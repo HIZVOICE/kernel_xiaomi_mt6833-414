@@ -1316,7 +1316,8 @@ unsigned int mt_gpufreq_not_ready(void)
 	if (!g_pmic)
 		return true;
 
-	if (IS_ERR(g_pmic->reg_vgpu) || IS_ERR(g_pmic->reg_vsram_gpu)) {
+	if (IS_ERR_OR_NULL(g_pmic->reg_vgpu) ||
+	    IS_ERR_OR_NULL(g_pmic->reg_vsram_gpu)) {
 		gpufreq_pr_info("@%s: VGPU(%lu)/VSRAM_GPU(%ld) was not initialized\n",
 				__func__,
 				PTR_ERR(g_pmic->reg_vgpu),

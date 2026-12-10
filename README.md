@@ -3,7 +3,7 @@
 **Voice-A v4** is the FinaSU-based Phoenix 4.14 kernel line for the
 **Redmi Note 10 5G (camellia, MediaTek MT6833)**, maintained by HIZVOICE.
 
-- Kernel release string: `4.14.357-openela-rc1-VoiceA-v4-no7fix`
+- Kernel release string: `4.14.357-openela-rc1-VoiceA-v4-no7fix2`
   (`uname -r` shows this for normal processes; see the BPF gate below)
 - Root: **FinaSU 33174** (`fbf8e003`) + **SUSFS v2.3.0**
 - Status of this branch head (Phoenix Stage 17): **DEBUG build — not
@@ -41,7 +41,7 @@ recipe keeps that gate green on 4.14:
   with pahole v1.22, so `/sys/kernel/btf/vmlinux` exists for CO-RE eBPF
   and BPF tooling.
 
-The Voice-A v4 branding (`CONFIG_LOCALVERSION="-VoiceA-v4-no7fix"`) changes only
+The Voice-A v4 branding (`CONFIG_LOCALVERSION="-VoiceA-v4-no7fix2"`) changes only
 the real release string. It does not affect the 5.10.239 spoof above:
 the spoof replaces the release for the BPF daemons at `uname` time,
 whatever the built-in string says.
@@ -69,7 +69,7 @@ phone test — this README does not claim otherwise.
 | 14 | CAKE qdisc backport (opt-in via `tc … cake`; fq_codel stays default) | debug, not phone-tested |
 | 15 | Droidspaces container config set (namespaces, cgroups, NAT networking). **SYSVIPC held** — see below | debug, not phone-tested |
 | 16 | **CPU OC EXPERIMENT**: A76 2.203→2.5 GHz, A55 2.0→2.3 GHz at **stock voltage** (FY segment only) | **experiment — no OC phone pass exists on any camellia line** |
-| 17 | Branding: Voice-A v4 (`-VoiceA-v4-no7fix` LOCALVERSION, this README, branded zip). No functional change | debug, not phone-tested |
+| 17 | Branding: Voice-A v4 (`-VoiceA-v4-no7fix2` LOCALVERSION, this README, branded zip). No functional change | debug, not phone-tested |
 
 Stage 3 (SukiSU variant) and the SukiSU-based Stages 6–11 zips remain
 published as debug history; the live chain is FinaSU-based from Stage
@@ -136,7 +136,7 @@ the CI zip for flashing).
 
 ## Flashing and fallbacks
 
-Builds ship as AnyKernel3 zips (`AnyKernel3-camellia-VoiceA-v4-no7fix.zip`)
+Builds ship as AnyKernel3 zips (`AnyKernel3-camellia-VoiceA-v4-no7fix2.zip`)
 carrying `Image.gz` + `dtb.img` (the built `mt6833.dtb`; LK still
 merges the stock dtbo overlay). Flash from recovery. **Back up the
 current boot image first** and verify the zip SHA-256 against the

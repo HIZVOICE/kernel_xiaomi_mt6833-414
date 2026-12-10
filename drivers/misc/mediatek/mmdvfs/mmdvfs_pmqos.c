@@ -1829,6 +1829,33 @@ static int mmdvfs_probe(struct platform_device *pdev)
 	u64 freq_steps[MAX_FREQ_STEP] = {0};
 	const char *mux_name;
 
+	/* Parse the DT step tables before acquiring the regulator.
+	 * Display CRTC init captures mmdvfs_qos_get_freq_steps() once;
+	 * if this probe defers waiting for the vcore regulator and the
+	 * tables are still zero, the display mmclk request is pinned
+	 * at 0 and the panel can stay dark on an otherwise healthy
+	 * boot. The parsing below is DT-only and safe to run on every
+	 * probe attempt.
+	 */
+	step_size = 0;
+	of_property_for_each_u32(node, VCORE_NODE_NAME, prop, p, value) {
+		if (step_size >= MAX_FREQ_STEP) {
+			pr_debug(
+				"vcore_steps is over the MAX_STEP (%d)\n",
+				MAX_FREQ_STEP);
+			break;
+		}
+		vopp_steps[step_size] = value;
+		step_size++;
+	}
+	for (i = 0; i < ARRAY_SIZE(all_freqs); i++) {
+		mm_freq = all_freqs[i];
+		mmdvfs_get_step_array_node(&pdev->dev, mm_freq->prop_name,
+			mm_freq->step_config);
+		mmdvfs_get_limit_step_node(&pdev->dev, mm_freq->prop_name,
+			&mm_freq->limit_config);
+	}
+
 	/* regulator_get never returns NULL: on failure it returns an
 	 * ERR_PTR (e.g. -EPROBE_DEFER while the mt6359 regulators are
 	 * not registered yet). Propagate it so probe defers instead
@@ -1873,18 +1900,6 @@ static int mmdvfs_probe(struct platform_device *pdev)
 		PM_QOS_VCORE_OPP_DEFAULT_VALUE);
 	pm_qos_add_request(&mm_bw_request, PM_QOS_MM_MEMORY_BANDWIDTH,
 		PM_QOS_MM_MEMORY_BANDWIDTH_DEFAULT_VALUE);
-	step_size = 0;
-	of_property_for_each_u32(node, VCORE_NODE_NAME, prop, p, value) {
-		if (step_size >= MAX_FREQ_STEP) {
-			pr_debug(
-				"vcore_steps is over the MAX_STEP (%d)\n",
-				MAX_FREQ_STEP);
-			break;
-		}
-		vopp_steps[step_size] = value;
-		step_size++;
-	}
-
 	mux_size = 0;
 	of_property_for_each_u32(node, FMETER_MUX_NODE_NAME, prop, p, value) {
 		if (mux_size >= MAX_MUX_SIZE) {
@@ -1903,17 +1918,12 @@ static int mmdvfs_probe(struct platform_device *pdev)
 
 	for (i = 0; i < ARRAY_SIZE(all_freqs); i++) {
 		mm_freq = all_freqs[i];
-		mmdvfs_get_step_array_node(&pdev->dev, mm_freq->prop_name,
-			mm_freq->step_config);
 
 		if (likely(mm_freq->pm_qos_class >= PM_QOS_DISP_FREQ)) {
 			pm_qos_add_notifier(mm_freq->pm_qos_class,
 				&mm_freq->nb);
 			pr_debug("%s: add notifier\n", mm_freq->prop_name);
 		}
-
-		mmdvfs_get_limit_step_node(&pdev->dev, mm_freq->prop_name,
-			&mm_freq->limit_config);
 	}
 
 	of_property_for_each_string(node, "comm_freq", prop, mux_name) {

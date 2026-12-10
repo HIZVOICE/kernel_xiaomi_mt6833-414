@@ -506,6 +506,8 @@ int helio_dvfsrc_config(struct helio_dvfsrc *dvfsrc)
 	int ret;
 
 	vcore_reg_id = dvfsrc_vcore_requlator(&pdev->dev);
+	if (IS_ERR(vcore_reg_id))
+		return PTR_ERR(vcore_reg_id);
 	if (!vcore_reg_id)
 		pr_info("[DVFSRC] No Vcore regulator\n");
 
