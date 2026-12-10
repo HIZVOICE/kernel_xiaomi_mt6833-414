@@ -808,6 +808,10 @@ jobs:
           grep -q 'obj-$(CONFIG_NET_SCH_CAKE)' kernel/net/sched/Makefile || { echo "ERROR: sch_cake.o wiring missing from net/sched/Makefile"; exit 1; }
           grep -q 'TCA_CAKE_BASE_RATE64' kernel/include/uapi/linux/pkt_sched.h || { echo "ERROR: TCA_CAKE UAPI missing from pkt_sched.h"; exit 1; }
           grep -q 'TCA_CAKE_TIN_STATS_FLOW_QUANTUM' kernel/include/uapi/linux/pkt_sched.h || { echo "ERROR: TCA_CAKE tin-stats UAPI missing"; exit 1; }
+          grep -q 'CAKE_FLOW_TRIPLE' kernel/include/uapi/linux/pkt_sched.h || { echo "ERROR: CAKE flow-mode UAPI enums missing (run 48536839873)"; exit 1; }
+          grep -q 'CAKE_DIFFSERV_DIFFSERV3' kernel/include/uapi/linux/pkt_sched.h || { echo "ERROR: CAKE diffserv UAPI enums missing"; exit 1; }
+          grep -q 'CAKE_ACK_AGGRESSIVE' kernel/include/uapi/linux/pkt_sched.h || { echo "ERROR: CAKE ack-filter UAPI enums missing"; exit 1; }
+          grep -q 'CAKE_ATM_PTM' kernel/include/uapi/linux/pkt_sched.h || { echo "ERROR: CAKE ATM UAPI enums missing"; exit 1; }
           # Defconfig: CAKE built in, fq_codel STAYS the default.
           grep -q '^CONFIG_NET_SCH_CAKE=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_NET_SCH_CAKE not =y in defconfig"; exit 1; }
           ! grep -q '^CONFIG_NET_SCH_CAKE=m$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_NET_SCH_CAKE=m (must be built-in for AK3 image-only)"; exit 1; }
