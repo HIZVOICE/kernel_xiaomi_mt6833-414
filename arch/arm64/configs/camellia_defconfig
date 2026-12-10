@@ -783,3 +783,135 @@ CONFIG_DEBUG_INFO_BTF=y
 # is already =y above.
 CONFIG_FAIL_PAGE_ALLOC=y
 CONFIG_FAILSLAB=y
+
+# Stage 15 Droidspaces configs (6.6 S8 Droidspaces set, phoenix
+# 4.14 non-GKI adaptation; ravindu644/Droidspaces-OSS kernel
+# configuration, non-GKI list + the exact 6.6 Stage 8 delta):
+# Linux containers (Droidspaces) need namespaces, POSIX IPC,
+# devtmpfs, cgroup controllers and NAT networking pieces that
+# stock Android kernels leave out. All built-in (=y): AK3 is
+# Image.gz-only, modules have no loading path.
+#
+# SYSVIPC HELD (risk-check verdict, Stage 15): on this tree
+# sysvsem/sysvshm sit under #ifdef CONFIG_SYSVIPC mid-task_struct
+# (include/linux/sched.h:1045, before fs/files/nsproxy/sighand)
+# with NO ANDROID_KABI_RESERVE padding, unlike 6.6 GKI where the
+# kABI patch moved them into reserve slots 6-8. Enabling SYSVIPC
+# would insert 24 bytes and shift every task_struct field from
+# fs onward vs the stock-header layout prebuilt ROM vendor
+# modules were built against (the phone-proven Stage 5 layout).
+# Held off; IPC_NS is satisfied via POSIX_MQUEUE instead (the
+# nsproxy ipc_ns field is unconditional in this tree, so IPC_NS
+# itself is layout-neutral). Consequence: SysV sem/shm/msg
+# syscalls return ENOSYS in containers; POSIX shm (/dev/shm
+# tmpfs) workloads are unaffected. POSIX_MQUEUE adds mq_bytes
+# mid-user_struct (sched/user.h:23) - trailing user_struct
+# fields are kernel-internal accounting reached via exported
+# helpers, accepted with the vendor-module phone canary
+# (Wi-Fi/BT/camera/fingerprint/GPU) in the release checklist.
+# CONFIG_SYSVIPC is not set
+CONFIG_POSIX_MQUEUE=y
+#
+# Namespaces (PID/UTS/NET already default y; explicit here so CI
+# gates prove them; IPC_NS depends on SYSVIPC||POSIX_MQUEUE).
+# USER_NS: 6.6 parity (Droidspaces sandboxing / docker procfs
+# fix). Security note: USER_NS lets unprivileged processes
+# create user namespaces (larger kernel attack surface than
+# stock Android, which ships it off); Android app sandboxing
+# (SELinux + uid isolation) is unchanged, root/FinaSU paths are
+# in the init user namespace. Phone checklist includes an
+# app-sandbox sanity pass.
+CONFIG_NAMESPACES=y
+CONFIG_UTS_NS=y
+CONFIG_IPC_NS=y
+CONFIG_USER_NS=y
+CONFIG_PID_NS=y
+CONFIG_NET_NS=y
+#
+# Seccomp (Droidspaces syscall filtering; SECCOMP_FILTER is
+# def_bool y once SECCOMP+NET are on, gated in CI).
+CONFIG_SECCOMP=y
+#
+# Cgroup controllers for containers/systemd (CGROUPS/CPUSETS
+# already live; explicit + the controllers Droidspaces probes).
+# CFS_BANDWIDTH + CGROUP_PIDS HELD OFF (6.6 parity): both resize
+# scheduler/cgroup structures with no padding fix (same ABI
+# class as SYSVIPC); Droidspaces skips --cpus/--pids-limit with
+# a warning, memory limits work via MEMCG. MEMCG_SWAP held:
+# optional swap-limit accounting (zram cost); memory limits are
+# still enforced, a limited container may spill to swap.
+CONFIG_CGROUPS=y
+CONFIG_CGROUP_DEVICE=y
+CONFIG_CGROUP_SCHED=y
+CONFIG_FAIR_GROUP_SCHED=y
+CONFIG_CGROUP_FREEZER=y
+CONFIG_CGROUP_NET_PRIO=y
+CONFIG_MEMCG=y
+CONFIG_CGROUP_CPUACCT=y
+# CONFIG_CFS_BANDWIDTH is not set
+# CONFIG_CGROUP_PIDS is not set
+# CONFIG_MEMCG_SWAP is not set
+#
+# devtmpfs for container hardware access (DEVTMPFS_MOUNT stays
+# off: Android init owns /dev; containers mount devtmpfs
+# themselves). tmpfs xattr/ACL for NixOS-style rootfs.
+# OVERLAY_FS (volatile mode) already =y above.
+CONFIG_DEVTMPFS=y
+# CONFIG_DEVTMPFS_MOUNT is not set
+CONFIG_TMPFS_XATTR=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_FW_LOADER=y
+CONFIG_FUSE_FS=y
+#
+# NAT/none network isolation: veth pairs + bridge netfilter +
+# iptables NAT/mangle/filter tables, masquerade + TCPMSS
+# clamping, policy routing, IPv6 NAT (NAT66), macvlan mode,
+# TUN for in-container VPNs. 4.14 symbol names: NF_CT_NETLINK
+# is the conntrack netlink interface (NF_CONNTRACK_NETLINK on
+# newer kernels); MASQUERADE is IP/IP6_NF_TARGET_MASQUERADE
+# (no NETFILTER_XT_TARGET_MASQUERADE symbol in 4.14).
+# ANDROID_PARANOID_NETWORK does not exist on this tree (no
+# AID_INET socket gate in net/ipv4/af_inet.c), so container
+# socket creation needs no change. NF_NAT/NF_NAT_IPV4/IPV6,
+# NF_CONNTRACK*, IP_SET full + NETFILTER_XT_SET already =y
+# (Stage 6).
+CONFIG_VETH=y
+CONFIG_BRIDGE_NETFILTER=y
+CONFIG_TUN=y
+CONFIG_IP_NF_FILTER=y
+CONFIG_IP_NF_MANGLE=y
+CONFIG_IP_NF_NAT=y
+CONFIG_IP_NF_TARGET_MASQUERADE=y
+CONFIG_NETFILTER_XT_TARGET_TCPMSS=y
+CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
+CONFIG_NF_CT_NETLINK=y
+CONFIG_NF_NAT_REDIRECT=y
+CONFIG_IP_ADVANCED_ROUTER=y
+CONFIG_IP_MULTIPLE_TABLES=y
+CONFIG_IPV6_MULTIPLE_TABLES=y
+CONFIG_IP6_NF_FILTER=y
+CONFIG_IP6_NF_MANGLE=y
+CONFIG_IP6_NF_NAT=y
+CONFIG_IP6_NF_TARGET_MASQUERADE=y
+CONFIG_MACVLAN=y
+#
+# Firewall support inside containers (UFW/Fail2ban; 6.6 set:
+# REJECT/LOG/RECENT + IP_SET, plus the Droidspaces optional
+# core). IP_NF_TARGET_ULOG does not exist in 4.14 (NFLOG
+# replaces it).
+CONFIG_NETFILTER_XT_MATCH_COMMENT=y
+CONFIG_NETFILTER_XT_MATCH_STATE=y
+CONFIG_NETFILTER_XT_MATCH_CONNTRACK=y
+CONFIG_NETFILTER_XT_MATCH_HL=y
+CONFIG_IP_NF_TARGET_REJECT=y
+CONFIG_IP6_NF_TARGET_REJECT=y
+CONFIG_NETFILTER_XT_TARGET_LOG=y
+CONFIG_NETFILTER_XT_MATCH_RECENT=y
+CONFIG_NETFILTER_XT_MATCH_LIMIT=y
+CONFIG_NETFILTER_XT_MATCH_HASHLIMIT=y
+CONFIG_NETFILTER_XT_MATCH_OWNER=y
+CONFIG_NETFILTER_XT_MATCH_PKTTYPE=y
+CONFIG_NETFILTER_XT_MATCH_MARK=y
+CONFIG_NETFILTER_XT_TARGET_MARK=y
+CONFIG_NETFILTER_NETLINK_LOG=y
+CONFIG_NETFILTER_XT_TARGET_NFLOG=y
