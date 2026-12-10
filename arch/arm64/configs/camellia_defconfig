@@ -751,8 +751,9 @@ CONFIG_BBG=y
 # section into vmlinux; the runtime side (kernel/bpf/btf.c,
 # sysfs_btf.c -> /sys/kernel/btf/vmlinux) came with the phoenix
 # BPF-5.10 backport. DEBUG_INFO_DWARF4 pins DWARF4 output:
-# ZyC Clang 22 defaults to DWARF5, which the CI pahole (Ubuntu
-# 22.04 dwarves 1.22) cannot reliably consume, and pahole
+# ZyC Clang 22 defaults to DWARF5, which the CI pahole
+# (pinned v1.22, built from source in the workflow) cannot
+# reliably consume, and pahole
 # >= 1.24 may emit BTF_KIND_FLOAT, which this tree's BTF
 # (BTF_KIND_MAX = DATASEC) rejects -- the workflow gates
 # pahole to 1.16..1.23. DEBUG_INFO_REDUCED/SPLIT stay off

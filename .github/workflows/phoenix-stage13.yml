@@ -49,11 +49,14 @@
 #     tree (no Makefile.modfinal BTF path), so vmlinux BTF is
 #     the deliverable and loadable-module BTF is out of scope.
 #
-# pahole provisioning: ubuntu-22.04's dwarves package ships
-# pahole 1.22. The workflow installs it and gates the version
-# to 1.16..1.23 (tree minimum is 1.13; >= 1.24 may emit
-# BTF_KIND_FLOAT, which this tree's BTF parser rejects since
-# BTF_KIND_MAX is DATASEC). DWARF itself is not shipped:
+# pahole provisioning: the workflow builds pahole v1.22 from
+# source (pinned tag) and gates the version to 1.16..1.23
+# (tree minimum is 1.13; >= 1.24 may emit BTF_KIND_FLOAT,
+# which the BTF parser of this tree rejects since
+# BTF_KIND_MAX is DATASEC; jammy-updates dwarves is 1.25, so
+# the apt package cannot be used -- run 48527261681 proved
+# it). The resolver also fails the build if any emitted BTF
+# kind exceeds DATASEC. DWARF itself is not shipped:
 # Image.gz carries only the alloc .BTF section (a few MB);
 # CI gates .BTF presence/size, BTF type count, resolved IDs,
 # pahole struct dumps and Image.gz/zip size sanity.
@@ -133,16 +136,33 @@ jobs:
             build-essential bc bison flex libssl-dev libelf-dev libncurses-dev \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
-            python3 git curl zip unzip cpio rsync dwarves
+            python3 git curl zip unzip cpio rsync \
+            cmake libdw-dev zlib1g-dev
           nproc
           df -h .
-          # Stage 13: pahole (dwarves) generates the .BTF section
-          # from DWARF during the vmlinux link. Gate the version:
-          # the tree requires >= v1.13 (scripts/link-vmlinux.sh
-          # gen_btf), this stage requires 1.16..1.23 -- >= 1.24
-          # may emit BTF_KIND_FLOAT, which this tree's BTF parser
-          # rejects (BTF_KIND_MAX = DATASEC). ubuntu-22.04 ships
-          # pahole 1.22.
+          # Stage 13: pahole generates the .BTF section from DWARF
+          # during the vmlinux link. Build it from source pinned
+          # at v1.22: the tree requires >= v1.13
+          # (scripts/link-vmlinux.sh gen_btf), this stage requires
+          # 1.16..1.23 -- >= 1.24 may emit BTF_KIND_FLOAT, which
+          # the BTF parser of this tree rejects (BTF_KIND_MAX =
+          # DATASEC), and jammy-updates dwarves is now 1.25 (run
+          # 48527261681 caught exactly that), so the apt package
+          # cannot be used. v1.22 is the era-correct encoder for
+          # this 5.10-era BTF.
+          git clone --recurse-submodules --branch v1.22 --depth 1 \
+            https://github.com/acmel/dwarves.git /tmp/dwarves-1.22
+          cmake -S /tmp/dwarves-1.22 -B /tmp/dwarves-1.22/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$HOME/pahole-1.22" \
+            -D__LIB=lib > /tmp/pahole-cmake.log 2>&1 || { tail -50 /tmp/pahole-cmake.log; exit 1; }
+          cmake --build /tmp/dwarves-1.22/build -j"$(nproc)" > /tmp/pahole-build.log 2>&1 || { tail -50 /tmp/pahole-build.log; exit 1; }
+          cmake --install /tmp/dwarves-1.22/build > /tmp/pahole-install.log 2>&1 || { tail -50 /tmp/pahole-install.log; exit 1; }
+          echo "$HOME/pahole-1.22/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$HOME/pahole-1.22/lib" >> "$GITHUB_ENV"
+          export PATH="$HOME/pahole-1.22/bin:$PATH"
+          export LD_LIBRARY_PATH="$HOME/pahole-1.22/lib"
+          hash -r
           pahole --version
           PAHOLE_VER="$(pahole --version | sed -E 's/.*v([0-9]+)\.([0-9]+).*/\1\2/')"
           [ -n "$PAHOLE_VER" ] || { echo "ERROR: could not parse pahole version"; exit 1; }
@@ -1463,7 +1483,7 @@ jobs:
           - SHA-256: \`$ZIP_SHA256\`
           - DTB (dtb.img in zip): SHA-256 \`$DTB_SHA256\`, $DTB_SIZE bytes (built mt6833.dtb, decompiled and gated in CI: ramoops@60000000 + __symbols__; dts unchanged from Stage 12)
           - Kernel commit: \`$GITHUB_SHA\` (phoenix base: aLpHa-Git-69 flyme @ a61b2f5c + Stage 0 fixes + Stage 1 SUSFS + Stage 2 FinaSU r4 + Stage 5 packs + Stage 6 NET + Stage 7 KSM/WQ + Stage 8 ramoops + Stage 9 Re-Kernel + Stage 10 Governors + Stage 11 v1 FinaSU restore + Stage 11 v2 NoMount + Stage 12 BBG + Stage 13 BTF)
-          - Toolchain: ZyC Clang 22.0.0git-20250928 (LLVM=1, upstream build.sh recipe); BTF encoder: $PAHOLE_VERSION (Ubuntu 22.04 dwarves, version-gated 1.16..1.23 in CI)
+          - Toolchain: ZyC Clang 22.0.0git-20250928 (LLVM=1, upstream build.sh recipe); BTF encoder: $PAHOLE_VERSION (built from source, pinned v1.22; jammy-updates dwarves is 1.25, whose BTF_KIND_FLOAT output the BTF parser of this tree rejects; version-gated 1.16..1.23 in CI)
           - BTF evidence (CI): $BTF_INFO; $BTF_IDS (resolver --check clean on the linked vmlinux); Image.gz $IMG_SIZE bytes (Stage 12: 13212020 — growth is the .BTF section; DWARF is not shipped)
           - Build run: $RUN_URL
 

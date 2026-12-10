@@ -197,6 +197,7 @@ def parse_btf(blob):
 
     id_map = {}
     type_id = 0
+    max_kind = 0
     pos = types_start
     while pos < types_end:
         if pos + 12 > types_end:
@@ -206,6 +207,8 @@ def parse_btf(blob):
         kind = (info >> 24) & 0x1F
         vlen = info & 0xFFFF
         type_id += 1
+        if kind > max_kind:
+            max_kind = kind
         if kind == KIND_INT:
             pos += 4
         elif kind == KIND_ARRAY:
@@ -248,6 +251,14 @@ def parse_btf(blob):
     if pos != types_end:
         fail("BTF type section walk ended at %d, expected %d"
              % (pos, types_end))
+    # This tree's BTF parser caps kinds at BTF_KIND_DATASEC
+    # (include/uapi/linux/btf.h BTF_KIND_MAX); a newer pahole
+    # emitting e.g. BTF_KIND_FLOAT would make the kernel
+    # reject the whole BTF blob at runtime, so fail the build
+    # here instead of shipping a silently BTF-less kernel.
+    if max_kind > KIND_DATASEC:
+        fail("BTF kind %d exceeds BTF_KIND_MAX (DATASEC=%d) of "
+             "this tree; pahole too new?" % (max_kind, KIND_DATASEC))
     return id_map, type_id
 
 
