@@ -1394,7 +1394,14 @@ jobs:
           grep -q 'cake_qdisc_ops' kernel/out/System.map || { echo "ERROR: cake_qdisc_ops not in System.map"; exit 1; }
           grep -q 'cake_enqueue' kernel/out/System.map || { echo "ERROR: cake_enqueue not in System.map"; exit 1; }
           grep -q 'cake_dequeue' kernel/out/System.map || { echo "ERROR: cake_dequeue not in System.map"; exit 1; }
-          grep -q 'cake_get_tuple_skb' kernel/out/System.map || { echo "ERROR: cake_get_tuple_skb not in System.map (NAT helper missing)"; exit 1; }
+          # cake_get_tuple_skb is static with one call site, so
+          # clang inlines it and no System.map symbol exists
+          # (run 48539715719). Prove the NAT helper body is
+          # retained via its external conntrack calls in
+          # sch_cake.o instead: they survive only if the
+          # helper compiled in.
+          nm kernel/out/net/sched/sch_cake.o | grep -q ' U nf_conntrack_find_get' || { echo "ERROR: nf_conntrack_find_get ref missing from sch_cake.o (NAT helper not retained)"; exit 1; }
+          nm kernel/out/net/sched/sch_cake.o | grep -q ' U nf_ct_get_tuplepr' || { echo "ERROR: nf_ct_get_tuplepr ref missing from sch_cake.o (NAT helper not retained)"; exit 1; }
           echo "Stage 14 CAKE post-build gates OK (NET_SCH_CAKE=y, sch_cake.o built, cake symbols in System.map, fq_codel default intact)"
 
           python3 - <<'PYEOF'
