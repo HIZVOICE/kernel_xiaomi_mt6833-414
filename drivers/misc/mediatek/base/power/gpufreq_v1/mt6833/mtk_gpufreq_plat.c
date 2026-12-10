@@ -1479,6 +1479,10 @@ unsigned int mt_gpufreq_get_power_by_idx(int idx)
 unsigned int mt_gpufreq_get_leakage_mw(void)
 {
 	int temp = 0;
+#if MT_GPUFREQ_STATIC_PWR_READY2USE
+	unsigned int cur_vcore;
+	int leak_power;
+#endif
 
 	/* PBM may call this before gpufreq probe completes; the
 	 * regulator handles can still be ERR_PTRs from a deferred
@@ -1487,8 +1491,7 @@ unsigned int mt_gpufreq_get_leakage_mw(void)
 	if (mt_gpufreq_not_ready())
 		return 130;
 #if MT_GPUFREQ_STATIC_PWR_READY2USE
-	unsigned int cur_vcore = __mt_gpufreq_get_cur_vgpu() / 100;
-	int leak_power;
+	cur_vcore = __mt_gpufreq_get_cur_vgpu() / 100;
 #endif
 
 #ifdef CONFIG_THERMAL
