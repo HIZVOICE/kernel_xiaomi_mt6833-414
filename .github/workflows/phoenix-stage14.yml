@@ -1494,9 +1494,15 @@ jobs:
           assert b"bpf_ctx_convert" in raw, "bpf_ctx_convert type name not in image (.BTF string section missing?)"
           assert b"task_struct" in raw, "task_struct type name not in image (.BTF missing?)"
           assert len(data) < 25_000_000, "Image.gz beyond Stage 13 sanity bound"
-          assert b"The CAKE shaper" in raw, "CAKE description not in image (sch_cake did not build in)"
-          assert raw.count(b"cake") >= 3, "too few cake strings in image (qdisc id missing)"
-          print("Stage 14 image strings OK (CAKE shaper description + cake qdisc id)")
+          # MODULE_DESCRIPTION is dropped for built-ins, so
+          # "The CAKE shaper" never reaches the image (run
+          # 48543092668). Gate on the BTF type names sch_cake
+          # contributes plus the qdisc id instead; sch_cake.o
+          # + System.map gates above already prove build-in.
+          assert b"cake_sched_data" in raw, "cake_sched_data BTF type not in image (sch_cake did not build in)"
+          assert b"cake_tin_data" in raw, "cake_tin_data BTF type not in image"
+          assert raw.count(b"cake_") >= 5, "too few cake_ strings in image (qdisc id/BTF missing)"
+          print("Stage 14 image strings OK (cake_sched_data/cake_tin_data BTF types + cake qdisc id)")
           print("Stage 13 image strings OK (BTF type names present in decompressed image, size sane)")
           print("ALL IMAGE CHECKS PASSED")
           PYEOF
