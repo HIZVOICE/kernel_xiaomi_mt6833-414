@@ -10,7 +10,7 @@
 # Stage 5 RAM/Gaming/fast-charge packs preserved unchanged.
 #
 # What the Stage 7 commit changes on flyme (vs Stage 6 95d9ad3):
-#   - camellia_defconfig: +CONFIG_KSM=y (Stage 7 block at end of
+#   - camellia_defconfig: +CONFIG_KSM=y +CONFIG_JUMP_LABEL=y (Stage 7 block at end of
 #     defconfig). KSM (mm/Kconfig:305, depends MMU only in this
 #     tree; mm/Makefile obj-$(CONFIG_KSM) += ksm.o) ships
 #     runtime-off: mm/ksm.c initialises ksm_run = KSM_RUN_STOP (0),
@@ -29,6 +29,14 @@
 #     (IS_ENABLED(CONFIG_WQ_POWER_EFFICIENT_DEFAULT)).
 #     jump_label.c already sees workqueue.h via
 #     jump_label_ratelimit.h, so no include change is needed.
+#     CONFIG_JUMP_LABEL=y is added with it: kernel/Makefile only
+#     builds jump_label.o under CONFIG_JUMP_LABEL (arch/Kconfig,
+#     depends HAVE_ARCH_JUMP_LABEL — arm64 selects it), and this
+#     defconfig had it off, so without it the 1-liner is dead
+#     code (first Stage 7 CI run 48482479680: build clean, no
+#     jump_label.o). The 6.6 base runs jump labels live; Stage 7
+#     mirrors that and gates jump_label.o + its
+#     system_power_efficient_wq reference post-build.
 #   - this workflow (phoenix-stage7.yml), based on
 #     phoenix-stage6.yml (same SukiSU clone/patch steps, ZyC
 #     Clang 22, AK3 packaging, all Stage 1/3/5/6 preservation
@@ -265,6 +273,9 @@ jobs:
           # Stage 7 KSM + power-efficient WQ gates (defconfig + source).
           grep -q '^CONFIG_KSM=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage7 CONFIG_KSM not =y in camellia_defconfig"; exit 1; }
           grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage7 CONFIG_WQ_POWER_EFFICIENT_DEFAULT not =y in camellia_defconfig"; exit 1; }
+          grep -q '^CONFIG_JUMP_LABEL=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage7 CONFIG_JUMP_LABEL not =y in camellia_defconfig (jump_label.o would not build; WQ 1-liner dead)"; exit 1; }
+          grep -q 'config JUMP_LABEL' kernel/arch/Kconfig || { echo "ERROR: JUMP_LABEL missing from arch/Kconfig (wrong base)"; exit 1; }
+          grep -q 'obj-$(CONFIG_JUMP_LABEL) += jump_label.o' kernel/kernel/Makefile || { echo "ERROR: jump_label.o wiring missing from kernel/Makefile"; exit 1; }
           grep -q 'config KSM$' kernel/mm/Kconfig || { echo "ERROR: KSM missing from mm/Kconfig (wrong base)"; exit 1; }
           grep -q 'obj-$(CONFIG_KSM) += ksm.o' kernel/mm/Makefile || { echo "ERROR: ksm.o wiring missing from mm/Makefile"; exit 1; }
           # Runtime-off proof: KSM must ship stopped. ksm_run starts at
@@ -282,7 +293,7 @@ jobs:
           # schedule_delayed_work form must be gone.
           grep -q 'queue_delayed_work(system_power_efficient_wq, work, rate_limit)' kernel/kernel/jump_label.c || { echo "ERROR: jump_label.c not using system_power_efficient_wq (Stage 7 1-liner missing)"; exit 1; }
           ! grep -q 'schedule_delayed_work(work, rate_limit)' kernel/kernel/jump_label.c || { echo "ERROR: jump_label.c still schedules on system_wq (old schedule_delayed_work form present)"; exit 1; }
-          echo "Stage 7 KSM+WQ defconfig/source gates OK (KSM=y runtime-off via KSM_RUN_STOP, WQ_POWER_EFFICIENT_DEFAULT=y, jump_label on system_power_efficient_wq)"
+          echo "Stage 7 KSM+WQ defconfig/source gates OK (KSM=y runtime-off via KSM_RUN_STOP, WQ_POWER_EFFICIENT_DEFAULT=y, JUMP_LABEL=y, jump_label on system_power_efficient_wq)"
 
       - name: 5. Clone SukiSU-Ultra @ pin, apply compat + SUSFS wiring, link driver
         run: |
@@ -381,10 +392,11 @@ jobs:
           done
           echo "Stage 6 NET resolved-.config gates OK (DEFAULT_TCP_CONG=bbr, DEFAULT_NET_SCH=fq_codel, IP_SET_MAX=65534, all NET + derived symbols =y)"
           echo "Stage 7 resolved .config (KSM/WQ):"
-          grep -E '^CONFIG_(KSM|WQ_POWER_EFFICIENT_DEFAULT)=' out/.config || true
+          grep -E '^CONFIG_(KSM|WQ_POWER_EFFICIENT_DEFAULT|JUMP_LABEL)=' out/.config || true
           grep -q '^CONFIG_KSM=y$' out/.config || { echo "ERROR: CONFIG_KSM dropped in resolved .config (unmet dependency)"; exit 1; }
           grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' out/.config || { echo "ERROR: CONFIG_WQ_POWER_EFFICIENT_DEFAULT dropped in resolved .config"; exit 1; }
-          echo "Stage 7 KSM+WQ resolved-.config gates OK (KSM=y, WQ_POWER_EFFICIENT_DEFAULT=y)"
+          grep -q '^CONFIG_JUMP_LABEL=y$' out/.config || { echo "ERROR: CONFIG_JUMP_LABEL dropped in resolved .config (HAVE_ARCH_JUMP_LABEL unmet?)"; exit 1; }
+          echo "Stage 7 KSM+WQ resolved-.config gates OK (KSM=y, WQ_POWER_EFFICIENT_DEFAULT=y, JUMP_LABEL=y)"
           # SukiSU preinit is conditional on the UAPI headers existing
           # (Kbuild gates preinit.o/blob.o on the unistd.h wildcard);
           # there is no KSU_REQUIRE_PREINIT in SukiSU, so step 8 greps
@@ -490,13 +502,15 @@ jobs:
           # Stage 7 KSM + WQ gates (post-build, built .config + objects).
           grep -q '^CONFIG_KSM=y$' kernel/out/.config || { echo "ERROR: CONFIG_KSM off in built .config"; exit 1; }
           grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' kernel/out/.config || { echo "ERROR: CONFIG_WQ_POWER_EFFICIENT_DEFAULT off in built .config"; exit 1; }
+          grep -q '^CONFIG_JUMP_LABEL=y$' kernel/out/.config || { echo "ERROR: CONFIG_JUMP_LABEL off in built .config"; exit 1; }
           test -f kernel/out/mm/ksm.o || { echo "ERROR: ksm.o missing from build output (KSM did not build)"; exit 1; }
           grep -aq 'ksm' kernel/out/mm/ksm.o || { echo "ERROR: ksm.o carries no ksm strings"; exit 1; }
           test -f kernel/out/kernel/jump_label.o || { echo "ERROR: jump_label.o missing from build output"; exit 1; }
+          test -f kernel/out/arch/arm64/kernel/jump_label.o || { echo "ERROR: arch/arm64/kernel/jump_label.o missing (arm64 jump-label transform not built)"; exit 1; }
           grep -aq 'system_power_efficient_wq' kernel/out/kernel/jump_label.o || { echo "ERROR: jump_label.o does not reference system_power_efficient_wq (1-liner did not compile in)"; exit 1; }
           grep -q 'queue_delayed_work(system_power_efficient_wq, work, rate_limit)' kernel/kernel/jump_label.c || { echo "ERROR: jump_label.c 1-liner missing post-build"; exit 1; }
           grep -q 'static unsigned long ksm_run = KSM_RUN_STOP;' kernel/mm/ksm.c || { echo "ERROR: KSM runtime-off initialiser missing post-build"; exit 1; }
-          echo ".config Stage 7 KSM+WQ gates OK (KSM=y + ksm.o built, WQ_POWER_EFFICIENT_DEFAULT=y, jump_label.o references system_power_efficient_wq)"
+          echo ".config Stage 7 KSM+WQ gates OK (KSM=y + ksm.o built, WQ_POWER_EFFICIENT_DEFAULT=y, JUMP_LABEL=y, jump_label.o + arch jump_label.o built, jump_label.o references system_power_efficient_wq)"
           python3 - <<'PYEOF'
           import re, zlib
           p = "kernel/out/arch/arm64/boot/Image.gz"
@@ -577,8 +591,9 @@ jobs:
           Stage 7 KSM + power-efficient WQ (new in this build):
           - KSM compiled in: CONFIG_KSM=y (mm/Kconfig:305, depends on MMU only in this tree; mm/Makefile builds ksm.o). Ships runtime-off: mm/ksm.c initialises ksm_run = KSM_RUN_STOP (0), and CI gates that initialiser — no merging happens at boot, and KSM only starts when root writes 1 to /sys/kernel/mm/ksm/run. No runtime default is enabled by this build.
           - Power-efficient workqueue default kept on: CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y (already present in camellia_defconfig at line 60 before Stage 7; kernel/power/Kconfig:285, depends PM). Stage 7 gates it in the built .config. In kernel/workqueue.c, wq_power_efficient = IS_ENABLED(CONFIG_WQ_POWER_EFFICIENT_DEFAULT), so WQ_POWER_EFFICIENT (1<<7, include/linux/workqueue.h) workqueues become unbound by default.
-          - kernel/jump_label.c 1-liner (mirrors 6.6 Stage 3): in __static_key_slow_dec_cpuslocked(), the rate-limit deferred update work switches from schedule_delayed_work(work, rate_limit) (system_wq) to queue_delayed_work(system_power_efficient_wq, work, rate_limit). jump_label.c already includes workqueue.h via jump_label_ratelimit.h, so no include change was needed. CI gates both the new string and the absence of the old form, and proves jump_label.o references system_power_efficient_wq.
-          - CI gates: defconfig symbol presence (KSM, WQ_POWER_EFFICIENT_DEFAULT), Kconfig/Makefile source checks, KSM runtime-off initialiser check, jump_label source string checks, resolved-.config proof right after defconfig (fail-fast), built-.config proof + ksm.o/jump_label.o object checks + image string checks (pages_shared/pages_sharing/system_power_efficient_wq), plus all Stage 6 NET and Stage 3/5 preservation gates carried forward.
+          - Jump labels enabled: CONFIG_JUMP_LABEL=y (arch/Kconfig, depends HAVE_ARCH_JUMP_LABEL which arm64 selects). Required for the jump_label WQ switch to be live: kernel/Makefile builds jump_label.o only under CONFIG_JUMP_LABEL, and this defconfig had it off (first Stage 7 CI run 48482479680 built clean with no jump_label.o — the 1-liner would have been dead code). The 6.6 base runs jump labels live; CI gates CONFIG_JUMP_LABEL=y in the built .config plus kernel/jump_label.o and arch/arm64/kernel/jump_label.o in the build output. Static-key/tracepoint users (incl. SukiSU kprobes) now take the jump-label path — covered by the root regression checks below.
+          - kernel/jump_label.c 1-liner (mirrors 6.6 Stage 3): in __static_key_slow_dec_cpuslocked(), the rate-limit deferred update work switches from schedule_delayed_work(work, rate_limit) (system_wq) to queue_delayed_work(system_power_efficient_wq, work, rate_limit). jump_label.c already includes workqueue.h via jump_label_ratelimit.h, so no include change was needed. CI gates both the new string and the absence of the old form, and proves jump_label.o references system_power_efficient_wq (which also proves the asm-goto probe passed under ZyC Clang 22).
+          - CI gates: defconfig symbol presence (KSM, WQ_POWER_EFFICIENT_DEFAULT, JUMP_LABEL), Kconfig/Makefile source checks, KSM runtime-off initialiser check, jump_label source string checks, resolved-.config proof right after defconfig (fail-fast), built-.config proof + ksm.o/jump_label.o object checks + image string checks (pages_shared/pages_sharing/system_power_efficient_wq), plus all Stage 6 NET and Stage 3/5 preservation gates carried forward.
 
           Unchanged from Stage 6 (95d9ad3):
           - NET pack: BBR default (DEFAULT_TCP_CONG="bbr"), fq_codel default qdisc (DEFAULT_NET_SCH="fq_codel", fq also built in), IPSet full (IP_SET_MAX=65534, 16 set types), nftables families + expressions, netfilter core deps explicit, nft_socket.c backported-API port — all CI-gated in the built .config with tcp_bbr/sch_fq_codel/sch_fq/ip_set/nf_tables object checks

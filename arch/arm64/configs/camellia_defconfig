@@ -635,3 +635,13 @@ CONFIG_NFT_BRIDGE_REJECT=y
 # mirroring 6.6 Stage 3. KSM (mm/Kconfig:305) depends only on MMU
 # in this tree; mm/Makefile builds ksm.o from CONFIG_KSM.
 CONFIG_KSM=y
+# JUMP_LABEL must be on for the jump_label WQ switch below to be
+# live: kernel/Makefile builds jump_label.o only under
+# CONFIG_JUMP_LABEL (arch/Kconfig, depends HAVE_ARCH_JUMP_LABEL,
+# which arm64 selects), and this defconfig had it off — the first
+# Stage 7 CI run (48482479680) built clean but produced no
+# jump_label.o, proving the 1-liner would have been dead code.
+# Enabling it mirrors the 6.6 base (jump labels live there) and
+# is gated post-build on jump_label.o referencing
+# system_power_efficient_wq (asm-goto probe in top Makefile).
+CONFIG_JUMP_LABEL=y
