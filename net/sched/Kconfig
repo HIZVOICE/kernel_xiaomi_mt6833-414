@@ -231,6 +231,21 @@ config NET_SCH_FQ_CODEL
 
 	  If unsure, say N.
 
+config NET_SCH_CAKE
+	tristate "Common Applications Kept Enhanced (CAKE)"
+	help
+	  Say Y here if you want to use the Common Applications Kept Enhanced
+	  (CAKE) queue management algorithm: a shaper + Diffserv-aware
+	  priority tins + per-flow queueing with Cobalt (Codel+BLUE) AQM,
+	  fighting bufferbloat with flow isolation. Backported from
+	  upstream v4.19 (Phoenix Stage 14). CAKE is opt-in at runtime
+	  (tc qdisc add ... cake); the default qdisc stays fq_codel.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called sch_cake.
+
+	  If unsure, say N.
+
 config NET_SCH_FQ
 	tristate "Fair Queue"
 	help

@@ -536,6 +536,10 @@ CONFIG_NET_SCH_FQ_CODEL=y
 CONFIG_NET_SCH_DEFAULT=y
 CONFIG_DEFAULT_FQ_CODEL=y
 CONFIG_DEFAULT_NET_SCH="fq_codel"
+# Phoenix Stage 14 CAKE: sch_cake backported from upstream
+# v4.19, built in and opt-in at runtime (tc ... cake).
+# fq_codel stays the default qdisc (line above unchanged).
+CONFIG_NET_SCH_CAKE=y
 # Netfilter core (explicit deps for IPSet/nftables below: NFT_CT,
 # NFT_MASQ, NFT_REDIR and the nat chains need NF_CONNTRACK/NF_NAT;
 # NFT_QUEUE needs NETFILTER_NETLINK_QUEUE; NFT_COMPAT needs
