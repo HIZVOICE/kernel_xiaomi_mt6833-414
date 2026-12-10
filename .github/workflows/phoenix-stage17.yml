@@ -736,7 +736,9 @@ jobs:
           # APIs still dereferenced ERR_PTR handles. EEM + cpufreq DVFS were
           # the next consumers in the flipped probe order).
           CORE_GUARDS="$(grep -c 'IS_ERR_OR_NULL(regulator)' kernel/drivers/regulator/core.c)"
-          [ "$CORE_GUARDS" -ge 25 ] || { echo "ERROR: regulator core round-2 guards incomplete ($CORE_GUARDS IS_ERR_OR_NULL(regulator) sites, need >= 25)"; exit 1; }
+          CORE_RDEV_GUARDS="$(grep -c 'IS_ERR_OR_NULL(rdev)' kernel/drivers/regulator/core.c)"
+          [ "$CORE_GUARDS" -ge 24 ] || { echo "ERROR: regulator core round-2 guards incomplete ($CORE_GUARDS IS_ERR_OR_NULL(regulator) sites, need >= 24)"; exit 1; }
+          [ "$CORE_RDEV_GUARDS" -ge 2 ] || { echo "ERROR: regulator core rdev-helper guards incomplete ($CORE_RDEV_GUARDS IS_ERR_OR_NULL(rdev) sites, need >= 2: _regulator_enable/_regulator_force_disable)"; exit 1; }
           grep -q 'IS_ERR(eem_regulator_vproc1)' kernel/drivers/misc/mediatek/base/power/eem_v2/mt6833/mtk_eem.c || { echo "ERROR: EEM defer-safe buck get missing (round-2 fix absent)"; exit 1; }
           grep -q 'IS_ERR_OR_NULL(eem_regulator_vproc1)' kernel/drivers/misc/mediatek/base/power/eem_v2/mt6833/mtk_eem.c || { echo "ERROR: EEM set_mode guard missing (round-2 fix absent)"; exit 1; }
           grep -q 'return PTR_ERR(regulator_proc1);' kernel/drivers/misc/mediatek/base/power/cpufreq_v1/src/mach/mt6833/mtk_cpufreq_platform.c || { echo "ERROR: cpufreq regulator_map PTR_ERR propagation missing (round-2 fix absent)"; exit 1; }
@@ -744,7 +746,7 @@ jobs:
           grep -q 'Parse the DT step tables before acquiring the regulator' kernel/drivers/misc/mediatek/mmdvfs/mmdvfs_pmqos.c || { echo "ERROR: mmdvfs step-tables-before-regulator parse missing (round-2 fix absent)"; exit 1; }
           grep -q 'return PTR_ERR(vcore_reg_id);' kernel/drivers/devfreq/helio-dvfsrc-v3/helio-dvfsrc-ip-v2.c || { echo "ERROR: dvfsrc vcore defer missing (round-2 fix absent)"; exit 1; }
           grep -q 'IS_ERR_OR_NULL(g_pmic->reg_vsram_gpu)' kernel/drivers/misc/mediatek/base/power/gpufreq_v1/mt6833/mtk_gpufreq_plat.c || { echo "ERROR: gpufreq not-ready IS_ERR_OR_NULL missing (round-2 fix absent)"; exit 1; }
-          echo "Stage 17-no7fix2 gates OK (KSM/JUMP_LABEL/WQ-eff absent, jump_label reverted, round-1+round-2 regulator hardening present: core guards x$CORE_GUARDS, EEM/cpufreq defer-safe, mmdvfs step tables pre-regulator, dvfsrc defer, gpufreq not-ready)"
+          echo "Stage 17-no7fix2 gates OK (KSM/JUMP_LABEL/WQ-eff absent, jump_label reverted, round-1+round-2 regulator hardening present: core guards x$CORE_GUARDS+rdev x$CORE_RDEV_GUARDS, EEM/cpufreq defer-safe, mmdvfs step tables pre-regulator, dvfsrc defer, gpufreq not-ready)"
           # Stage 8 ramoops gates (defconfig + DT source + driver).
           # PSTORE set was already =y before Stage 8; gate it so the
           # node can never ship without its driver (or vice versa).

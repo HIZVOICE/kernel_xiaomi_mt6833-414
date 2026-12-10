@@ -2167,10 +2167,10 @@ static int _regulator_do_enable(struct regulator_dev *rdev)
 /* locks held by regulator_enable() */
 static int _regulator_enable(struct regulator_dev *rdev)
 {
-	if (IS_ERR_OR_NULL(regulator))
-		return -EINVAL;
-
 	int ret;
+
+	if (IS_ERR_OR_NULL(rdev))
+		return -EINVAL;
 
 	lockdep_assert_held_once(&rdev->mutex);
 
@@ -2354,10 +2354,10 @@ EXPORT_SYMBOL_GPL(regulator_disable);
 /* locks held by regulator_force_disable() */
 static int _regulator_force_disable(struct regulator_dev *rdev)
 {
-	if (IS_ERR_OR_NULL(regulator))
-		return -EINVAL;
-
 	int ret = 0;
+
+	if (IS_ERR_OR_NULL(rdev))
+		return -EINVAL;
 
 	lockdep_assert_held_once(&rdev->mutex);
 
