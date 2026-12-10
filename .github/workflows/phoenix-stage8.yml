@@ -641,11 +641,27 @@ jobs:
           # Symbol-level proof the ramoops driver + pstore console/pmsg
           # paths linked into vmlinux (System.map carries statics).
           test -f kernel/out/System.map || { echo "ERROR: System.map missing from build output"; exit 1; }
-          grep -q ' persistent_ram_new' kernel/out/System.map || { echo "ERROR: persistent_ram_new not in System.map"; exit 1; }
-          grep -q ' ramoops_probe' kernel/out/System.map || { echo "ERROR: ramoops_probe not in System.map"; exit 1; }
-          grep -q ' pstore_register_console' kernel/out/System.map || { echo "ERROR: pstore_register_console not in System.map (PSTORE_CONSOLE path missing)"; exit 1; }
-          grep -q ' pstore_register_pmsg' kernel/out/System.map || { echo "ERROR: pstore_register_pmsg not in System.map (PSTORE_PMSG path missing)"; exit 1; }
-          echo "Stage 8 symbol gates OK (persistent_ram_new, ramoops_probe, pstore console+pmsg registration in System.map)"
+          # Accept any surviving symbol per path: small statics like
+          # pstore_register_console (a one-line register_console call
+          # in fs/pstore/platform.c) inline away under clang (run
+          # 48492498564), while the pstore_console struct and its
+          # write callback are address-taken and always survive.
+          python3 - <<'PYEOF'
+          syms = set()
+          for line in open("kernel/out/System.map"):
+              parts = line.split()
+              if len(parts) >= 3:
+                  syms.add(parts[2].split(".")[0])
+          def need(label, names):
+              hit = [n for n in names if n in syms]
+              assert hit, f"{label}: none of {names} in System.map"
+              print(f"{label}: {hit}")
+          need("ramoops driver", ["ramoops_probe"])
+          need("persistent RAM core", ["persistent_ram_new"])
+          need("pstore console path", ["pstore_register_console", "pstore_console", "pstore_simp_console_write"])
+          need("pstore pmsg path", ["pstore_register_pmsg", "pstore_pmsg_write"])
+          print("Stage 8 symbol gates OK (ramoops + persistent_ram + pstore console/pmsg paths linked)")
+          PYEOF
           python3 - <<'PYEOF'
           import re, zlib
           p = "kernel/out/arch/arm64/boot/Image.gz"
