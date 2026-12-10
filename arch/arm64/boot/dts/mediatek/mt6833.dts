@@ -395,6 +395,33 @@ page_owner=on loop.max_part=7";
 		#size-cells = <2>;
 		ranges;
 
+		/* Phoenix Stage 8: ramoops panic-log buffer (1MB).
+		 * Fixed-address region, listed FIRST so memblock
+		 * reserves it before any dynamic (size/alloc-ranges)
+		 * carveout below allocates. 0x60000000 is inside the
+		 * memory node (0x40000000 + 0x3e605000), 512MB into
+		 * DRAM (present on 4/6/8GB variants), well below the
+		 * framebuffer base 0x7e605000; no fixed-reg child
+		 * exists in this reserved-memory node to overlap.
+		 * Same address/size the 6.6 Voice Stage 1 build ran
+		 * live on camellia. Layout: console 128K + pmsg 128K
+		 * + 6 dump records of 128K; ftrace off (PSTORE_FTRACE
+		 * needs FUNCTION_TRACER, not enabled). Delivered to
+		 * the phone as dtb.img in the Stage 8 AK3 zip (AK3
+		 * replaces the boot-image DTB section; LK still
+		 * merges the stock dtbo overlay on top).
+		 */
+		ramoops@60000000 {
+			compatible = "ramoops";
+			reg = <0 0x60000000 0 0x100000>;
+			no-map;
+			record-size = <0x20000>;
+			console-size = <0x20000>;
+			pmsg-size = <0x20000>;
+			ftrace-size = <0>;
+			ecc-size = <16>;
+		};
+
 		reserve-memory-ssmr {
 			compatible = "mediatek,reserve-memory-ssmr";
 			no-map;

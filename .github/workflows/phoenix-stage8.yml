@@ -1,0 +1,795 @@
+# Phoenix Stage 8 — ramoops panic-log buffer, DEBUG build (camellia)
+#
+# Stage 8 of the phoenix Stages 3-17 pipeline (port of 6.6 Voice
+# Stage 1 ramoops): a 1MB ramoops reserved-memory node at
+# 0x60000000 in mt6833.dts, so panic/oops logs, the kernel
+# console and pmsg survive reboot in /sys/fs/pstore. PSTORE,
+# PSTORE_RAM, PSTORE_CONSOLE and PSTORE_PMSG were already =y in
+# camellia_defconfig — the driver was compiled in but had no DT
+# node to bind to. Stacks on Stage 7 KSM+WQ (ee87d45, release
+# phoenix-debug-20261210-ee87d45-s7ksm) with Stage 3 SukiSU,
+# Stage 5 RAM/Gaming/fast-charge packs and Stage 6 NET preserved
+# unchanged.
+#
+# DTB DELIVERY (the Stage 8 packaging fix): through Stage 7 the
+# AK3 zip carried Image.gz only, so the built mt6833.dtb never
+# reached the phone and any DT change was inert (Stage 5
+# fast-charge avoided DT-only changes for exactly this reason).
+# Stage 8 ships the built mt6833.dtb as dtb.img in the zip root.
+# The pinned Addster09 AnyKernel3 scaffold (880c56ad) supports
+# this natively: tools/ak3-core.sh prefers $AKHOME/dtb.img over
+# the boot image's own dtb (lines 285-292) and copies it into
+# the split image before magiskboot repack (lines 320-322), so
+# the new boot.img header-v2 DTB section is our mt6833.dtb. LK
+# still merges the stock dtbo overlay (camellia.dts /plugin/:
+# panels, touch, camera, fingerprint) on top, exactly as with
+# the stock base DTB. Image.gz-dtb (appended DTB, which this
+# tree supports) was rejected: an appended DTB takes precedence
+# over the bootloader-passed FDT and would bypass LK's dtbo
+# merge, losing the camellia overlay nodes. CI proves delivery:
+# the packaged dtb.img is decompiled with the built dtc and
+# gated for the ramoops node, and __symbols__ presence is gated
+# so dtbo overlay application keeps working (scripts/Makefile.lib
+# builds dtbs with dtc_overlay -@).
+#
+# What the Stage 8 commit changes on flyme (vs Stage 7 ee87d45):
+#   - arch/arm64/boot/dts/mediatek/mt6833.dts: ramoops@60000000
+#     node as the FIRST child of reserved-memory (so memblock
+#     reserves it before any dynamic size/alloc-ranges carveout
+#     allocates): compatible "ramoops", reg 0x60000000+0x100000,
+#     no-map, record-size 0x20000, console-size 0x20000,
+#     pmsg-size 0x20000, ftrace-size 0, ecc-size 16. Layout:
+#     console 128K + pmsg 128K + 6 dump records of 128K.
+#     Address evidence: inside the memory node
+#     (0x40000000 + 0x3e605000 -> 0x7E605000), 512MB into DRAM
+#     (present on 4/6/8GB variants), below the framebuffer base
+#     0x7e605000 from camellia.dts chosen atags; every other
+#     reserved-memory child in this tree is dynamic (no fixed
+#     reg), so no fixed-region overlap exists — CI gates that.
+#     Same address/size 6.6 Voice Stage 1 ran live on camellia.
+#     ftrace-size is 0 because PSTORE_FTRACE depends on
+#     FUNCTION_TRACER (not enabled; tracer overhead not wanted).
+#   - camellia_defconfig: NO change. CONFIG_PSTORE=y,
+#     CONFIG_PSTORE_RAM=y, CONFIG_PSTORE_CONSOLE=y and
+#     CONFIG_PSTORE_PMSG=y were already present (defconfig lines
+#     467-470); Stage 8 gates them in defconfig, resolved
+#     .config and built .config, plus fs/pstore/ram.o built.
+#   - Packaging: step 9 copies the built mt6833.dtb into the
+#     AK3 zip as dtb.img (kernel stays Image.gz). Side effect,
+#     intended and documented: the Stage 5 fast-charge DT values
+#     already in this tree (mt6360.dtsi ichg 2500000; mt6833.dts
+#     ac_charger_current/input 2500000, JEITA t4-t5 2000000,
+#     t3-t4/t2-t3 2500000, temp_t4_thres 45) now reach the phone
+#     for the first time. They agree with the phone-proven
+#     driver clamps (2.5A step, 45C cap, 58C stop), which remain
+#     the primary enforcement; DT and driver now say the same.
+#   - this workflow (phoenix-stage8.yml), based on
+#     phoenix-stage7.yml (same SukiSU clone/patch steps, ZyC
+#     Clang 22, all Stage 1/3/5/6/7 preservation gates carried
+#     forward); phoenix-stage7.yml stays in tree for bisection.
+#   - NO panel/screen driver changes, SUSFS v2.3.0 unchanged,
+#     SukiSU pin unchanged, no -O3.
+#
+# Standing rule (2026-12-09): every kernel build is hosted as a
+# DEBUG build with its full list of changes. Step 11 publishes a
+# GitHub pre-release (tag phoenix-debug-YYYYMMDD-<shortsha7>-s8ramoops)
+# with the zip, its SHA-256, the full change list and a "not yet
+# phone-tested" status. On this fork the Actions token cannot
+# create releases (403), so the release is pre-created via the PAT
+# helper and step 11 uploads to it (create is tried as a fallback).
+#
+# Trigger: manual only (workflow_dispatch).
+
+
+name: Phoenix Stage 8 DEBUG build (ramoops + KSM/WQ + NET + SUSFS + SukiSU-Ultra, camellia)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  SUKISU_SHA: 645ef9860b9b7f900bb5d1b27e224f2c311d39c0
+  SUKISU_COMMITS: "3965"
+  KSU_VERSION: "41150"
+  KSU_EXPECTED_SIZE: "0x35c"
+  KSU_EXPECTED_HASH: "947ae944f3de4ed4c21a7e4f7953ecf351bfa2b36239da37a34111ad29993eef"
+  KSU_PACKAGE_NAME: com.sukisu.nova
+  CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250928-release/Clang-22.0.0git-20250928.tar.gz
+  AK3_SHA: 880c56adb54d6c46062a2fe4242a81a8f0da4d05
+  ZIP_NAME: AnyKernel3-camellia-PhoenixStage8.zip
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: 1. Install build dependencies
+        run: |
+          set -eo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev libncurses-dev \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            python3 git curl zip unzip cpio rsync
+          nproc
+          df -h .
+
+      - name: 2. Download ZyC Clang 22 (Stage 0-proven toolchain)
+        run: |
+          set -eo pipefail
+          mkdir -p "$HOME/toolchains/ZyC-clang-22.0.0"
+          curl -fsSL "$CLANG_URL" -o /tmp/zyc-clang.tar.gz
+          tar -xzf /tmp/zyc-clang.tar.gz -C "$HOME/toolchains/ZyC-clang-22.0.0"
+          "$HOME/toolchains/ZyC-clang-22.0.0/bin/clang" --version | head -2
+          "$HOME/toolchains/ZyC-clang-22.0.0/bin/clang" --version | grep -q 'clang version 22' || { echo "ERROR: ZyC clang is not version 22"; exit 1; }
+          test -x "$HOME/toolchains/ZyC-clang-22.0.0/bin/ld.lld"
+
+      - name: 3. Clone kernel @ triggering commit
+        run: |
+          set -eo pipefail
+          for attempt in 1 2 3; do
+            rm -rf kernel
+            git init -q kernel
+            git -C kernel remote add origin https://github.com/HIZVOICE/kernel_xiaomi_mt6833-414.git
+            if git -C kernel fetch --depth 1 origin "$GITHUB_SHA"; then
+              break
+            fi
+            echo "fetch attempt $attempt failed, retrying..."
+            sleep 10
+          done
+          git -C kernel rev-parse --verify -q FETCH_HEAD >/dev/null || { echo "ERROR: fetch of $GITHUB_SHA failed after 3 attempts"; exit 1; }
+          git -C kernel checkout -q FETCH_HEAD
+          HEAD_SHA="$(git -C kernel rev-parse HEAD)"
+          echo "kernel HEAD: $HEAD_SHA"
+          [ "$HEAD_SHA" = "$GITHUB_SHA" ] || { echo "ERROR: kernel HEAD is not the triggering commit $GITHUB_SHA"; exit 1; }
+
+      - name: 4. VERIFY (pre-build) — phoenix recipe + Stage 1+3+5+6+7+8 tree present
+        run: |
+          set -eo pipefail
+          # Phoenix BPF 5.10 feature level (Stage 0 gates, unchanged).
+          for sym in BPF_MAP_TYPE_RINGBUF BPF_PROG_TYPE_STRUCT_OPS BPF_PROG_TYPE_TRACING BPF_PROG_TYPE_EXT; do
+            grep -q "$sym" kernel/include/uapi/linux/bpf.h || { echo "ERROR: $sym missing from bpf.h (not the phoenix BPF level)"; exit 1; }
+          done
+          grep -q '5.10.239' kernel/kernel/sys.c || { echo "ERROR: 5.10.239 spoof missing from kernel/sys.c"; exit 1; }
+          grep -q 'bpfloader' kernel/kernel/sys.c || { echo "ERROR: bpfloader missing from kernel/sys.c spoof"; exit 1; }
+          for sym in BPF BPF_SYSCALL CGROUP_BPF BPF_JIT BPF_EVENTS \
+                     NET_CLS_BPF NET_ACT_BPF LWTUNNEL_BPF NETFILTER_XT_MATCH_BPF \
+                     INET_DIAG INET_TCP_DIAG INET_UDP_DIAG SOCK_CGROUP_DATA; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          grep -q '^CONFIG_TOUCHSCREEN_FTS=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_TOUCHSCREEN_FTS off (Tianma panel driver will not link)"; exit 1; }
+          test -f kernel/drivers/input/touchscreen/mediatek/FT8722/include/firmware/fw_sample.i || { echo "ERROR: fw_sample.i missing (FTS driver will not compile)"; exit 1; }
+          grep -q '^CONFIG_TOUCHSCREEN_NT36672C=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: NT36672C panel driver missing"; exit 1; }
+          echo "phoenix recipe OK (BPF level, 5.10.239 spoof, eBPF defconfig, FTS8722)"
+          # Stage 1 (SUSFS kernel patch applied as files).
+          test -f kernel/fs/susfs.c || { echo "ERROR: fs/susfs.c missing (Stage 1 not in tree)"; exit 1; }
+          test -f kernel/include/linux/susfs.h || { echo "ERROR: include/linux/susfs.h missing"; exit 1; }
+          test -f kernel/include/linux/susfs_def.h || { echo "ERROR: include/linux/susfs_def.h missing"; exit 1; }
+          grep -q 'obj-$(CONFIG_KSU_SUSFS) += susfs.o' kernel/fs/Makefile || { echo "ERROR: susfs.o wiring missing from fs/Makefile"; exit 1; }
+          # sys.c precedence (applied choice): SUSFS spoof present AND
+          # BPF daemons exempt, so bpfloader/netd keep 5.10.239.
+          grep -q 'susfs_spoof_uname' kernel/kernel/sys.c || { echo "ERROR: SUSFS uname spoof missing from kernel/sys.c"; exit 1; }
+          grep -q 'uprobestats' kernel/kernel/sys.c || { echo "ERROR: BPF-daemon exemption missing from kernel/sys.c"; exit 1; }
+          echo "Stage 1 OK (SUSFS files present, sys.c BPF-exempt spoof in place)"
+          # Stage 3 wiring (driver clone itself is step 5).
+          grep -q 'obj-$(CONFIG_KSU) += kernelsu/' kernel/drivers/Makefile || { echo "ERROR: kernelsu wiring missing from drivers/Makefile"; exit 1; }
+          grep -q 'source "drivers/kernelsu/Kconfig"' kernel/drivers/Kconfig || { echo "ERROR: kernelsu Kconfig source missing from drivers/Kconfig"; exit 1; }
+          grep -q 'ksu_handle_sys_reboot' kernel/kernel/reboot.c || { echo "ERROR: SUSFS reboot dispatch missing from kernel/reboot.c"; exit 1; }
+          grep -q 'CONFIG_KSU_SUSFS' kernel/kernel/reboot.c || { echo "ERROR: reboot dispatch not gated by CONFIG_KSU_SUSFS"; exit 1; }
+          for sym in EXT4_FS OVERLAY_FS KSU KSU_SUSFS; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          # SukiSU has no hook-backend Kconfig choice (kprobes + sys_enter
+          # tracepoint at runtime): both FinaSU-era symbols must be absent.
+          ! grep -q '^CONFIG_KSU_HOOK_TRACEPOINT=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KSU_HOOK_TRACEPOINT present (SukiSU has no such symbol; Stage 3 defconfig must drop it)"; exit 1; }
+          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KSU_MANUAL_HOOK present (SukiSU has no such symbol)"; exit 1; }
+          ! grep -q '^CONFIG_KPM=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: CONFIG_KPM is on (must stay off, round-1 rule)"; exit 1; }
+          test -f kernel/sukisu-compat-4.14-phoenix.patch || { echo "ERROR: sukisu-compat-4.14-phoenix.patch missing at repo root"; exit 1; }
+          test -f kernel/susfs-sukisu-main.patch || { echo "ERROR: susfs-sukisu-main.patch missing at repo root"; exit 1; }
+          echo "Stage 3 wiring OK (drivers, reboot dispatch, defconfig, SukiSU patches present)"
+          # setresuid single-path gate (reguard 2026-12-09): SukiSU hooks
+          # setresuid via its syscall dispatcher (post-commit, 2-arg handler).
+          # The Stage 2 r4 inline call in kernel/sys.c is FinaSU-only and must
+          # be gone, or the handler fires twice (pre-commit with old_uid=ruid).
+          ! grep -q 'ksu_handle_setresuid' kernel/kernel/sys.c || { echo "ERROR: r4 inline ksu_handle_setresuid still in kernel/sys.c (Stage 3 must remove it; SukiSU dispatcher is the single setresuid path)"; exit 1; }
+          test ! -f kernel/finasu-compat-4.14.patch || { echo "ERROR: finasu-compat-4.14.patch still at repo root (Stage 3 deletes it)"; exit 1; }
+          echo "setresuid single-path OK (no inline call in sys.c, FinaSU patch deleted)"
+          # Stage 5 preservation gates (RAM c45cad18 + Gaming 7cf2404f):
+          # Stage 3 swaps only the root driver; every Stage 5 default stays.
+          for sym in CRYPTO_ZSTD IOSCHED_BFQ BFQ_GROUP_IOSCHED; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage5 RAM CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          grep -q 'elevator_get(q, "bfq", false)' kernel/block/elevator.c || { echo "ERROR: Stage5 BFQ mq default missing in elevator.c"; exit 1; }
+          grep -q 'default_compressor = "lz4"' kernel/drivers/block/zram/zram_drv.c || { echo "ERROR: Stage5 zram default compressor is not lz4"; exit 1; }
+          grep -q 'int vm_swappiness = 100;' kernel/mm/vmscan.c || { echo "ERROR: Stage5 vm_swappiness default != 100"; exit 1; }
+          grep -q 'int watermark_scale_factor = 30;' kernel/mm/page_alloc.c || { echo "ERROR: Stage5 watermark_scale_factor != 30"; exit 1; }
+          grep -q 'int dirty_background_ratio = 5;' kernel/mm/page-writeback.c || { echo "ERROR: Stage5 dirty_background_ratio != 5"; exit 1; }
+          grep -q 'int vm_dirty_ratio = 10;' kernel/mm/page-writeback.c || { echo "ERROR: Stage5 vm_dirty_ratio != 10"; exit 1; }
+          grep -q 'sysctl_vfs_cache_pressure __read_mostly = 50;' kernel/fs/dcache.c || { echo "ERROR: Stage5 vfs_cache_pressure != 50"; exit 1; }
+          grep -q 'tunables->up_rate_limit_us = 500;' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 Gaming schedutil big-cluster up_rate_limit 500us missing"; exit 1; }
+          grep -q 'cpumask_test_cpu(6, policy->cpus)' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 Gaming schedutil big-cluster gate missing"; exit 1; }
+          grep -q '#define DEFAULT_DVFS_MARGIN 150' kernel/drivers/misc/mediatek/gpu/ged/src/ged_dvfs.c || { echo "ERROR: Stage5 Gaming GED DVFS margin != 150"; exit 1; }
+          grep -q '#define DEFAULT_GCC_UP_STEP 10' kernel/drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/fbt_cpu.c || { echo "ERROR: Stage5 Gaming FPSGO GCC up_step != 10"; exit 1; }
+          grep -q 'TZCPU_INITCFG_TRIP_1_TEMP.*(68000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/tzcpu_initcfg.h || { echo "ERROR: Stage5 Gaming tzcpu TRIP_1 != 68000"; exit 1; }
+          grep -q 'TZCPU_INITCFG_TRIP_0_TEMP.*(117000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/tzcpu_initcfg.h || { echo "ERROR: tzcpu TRIP_0 sysrst changed (must stay 117000)"; exit 1; }
+          grep -q 'CLATM_INIT_CFG_0_TARGET_TJ.*(78000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/clatm_initcfg.h || { echo "ERROR: Stage5 Gaming ATM TARGET_TJ != 78000"; exit 1; }
+          grep -q 'CLCTM_TARGET_TJ.*(85000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/clatm_initcfg.h || { echo "ERROR: CLCTM skin target changed (must stay 85000)"; exit 1; }
+          grep -q 'temp_th = 68;' kernel/drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/thermal_aware.c || { echo "ERROR: Stage5 Gaming FPSGO thermal_aware temp_th != 68"; exit 1; }
+          echo "Stage 5 RAM+Gaming preservation OK (defconfig, elevator/zram/VM, schedutil/GED/FPSGO/thermal)"
+          # Stage 5 fast-charge pack gates (source, a9bb2801) — filled
+          # 2026-12-10 per STAGE3-REGUARD.md section 7, mirroring
+          # phoenix-stage5.yml @ a9bb2801. Through Stage 7 AnyKernel3
+          # packaged Image.gz ONLY and the phone kept its stock charger
+          # DT, so the 2.5A step and the 45C cap are carried by compiled
+          # driver clamps, asserted first. Stage 8 delivers the built
+          # dtb (dtb.img, step 9), so the DT values below now also reach
+          # the phone; they agree with the driver clamps, which remain
+          # the primary enforcement.
+          grep -q '#define S5_CHARGE_CC_MAX_UA.2500000' kernel/drivers/power/supply/mediatek/charger/mtk_charger_intf.h || { echo "ERROR: S5_CHARGE_CC_MAX_UA != 2500000"; exit 1; }
+          grep -q '#define S5_CHARGE_CC_HOT_UA.2000000' kernel/drivers/power/supply/mediatek/charger/mtk_charger_intf.h || { echo "ERROR: S5_CHARGE_CC_HOT_UA != 2000000"; exit 1; }
+          grep -q '#define S5_CHARGE_HOT_TEMP_C.45' kernel/drivers/power/supply/mediatek/charger/mtk_charger_intf.h || { echo "ERROR: S5_CHARGE_HOT_TEMP_C != 45"; exit 1; }
+          grep -q 'int s5_charge_cc_cap_ua(struct charger_manager \*info)' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: s5_charge_cc_cap_ua definition missing"; exit 1; }
+          grep -q 'info->battery_temp >= S5_CHARGE_HOT_TEMP_C' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: 45C cap comparison missing"; exit 1; }
+          grep -q 'sw_jeita->cc = s5_charge_cc_cap_ua(info)' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: JEITA cc driver clamp missing"; exit 1; }
+          grep -q 'info->data.ac_charger_current = S5_CHARGE_CC_MAX_UA' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: driver-side ac_charger_current raise missing"; exit 1; }
+          grep -q 'info->data.ac_charger_input_current = S5_CHARGE_CC_MAX_UA' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: driver-side ac input raise missing"; exit 1; }
+          grep -q 'info->data.jeita_temp_t4_to_t5_cc = S5_CHARGE_CC_HOT_UA' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: driver-side JEITA hot cc cap missing"; exit 1; }
+          grep -q 'pdata->charging_current_limit = s5_charge_cc_cap_ua(info)' kernel/drivers/power/supply/mediatek/charger/mtk_switch_charging2.c || { echo "ERROR: final charging-current clamp missing in switch_charging2"; exit 1; }
+          grep -q 'if (uA > 2500000)' kernel/drivers/power/supply/mediatek/charger/mt6362-chg.c || { echo "ERROR: MT6362 ICHG hard cap missing"; exit 1; }
+          grep -q '.ichg = 2500000,' kernel/drivers/power/supply/mediatek/charger/mt6362-chg.c || { echo "ERROR: mt6362 default ichg != 2500000"; exit 1; }
+          grep -q '2500000, 1800000, 1400000, 1200000, 1000000,' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: graduated QC2 thermal array missing"; exit 1; }
+          grep -q 'charger_get_input_current_limit' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: input-current accessor missing"; exit 1; }
+          grep -q 'ac_charger_current = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: ac_charger_current != 2500000 in mt6833.dts"; exit 1; }
+          grep -q 'ac_charger_input_current = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: ac_charger_input_current != 2500000"; exit 1; }
+          grep -q 'jeita_temp_t4_to_t5_cc = <2000000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: JEITA >45C cc != 2000000"; exit 1; }
+          grep -q 'jeita_temp_t3_to_t4_cc = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: JEITA normal cc != 2500000"; exit 1; }
+          grep -q 'temp_t4_thres = <45>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: temp_t4_thres != 45"; exit 1; }
+          grep -q 'temp_t5_thres = <58>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: temp_t5_thres changed (emergency stop must stay 58)"; exit 1; }
+          grep -q 'max_charge_temp = <58>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: max_charge_temp changed (must stay 58)"; exit 1; }
+          grep -q 'ichg = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6360.dtsi || { echo "ERROR: mt6360.dtsi ichg != 2500000"; exit 1; }
+          echo "Stage 5 fast-charge preservation OK (driver clamps carry 2.5A step + 45C cap; DT values correct; 58C stop intact)"
+          # Stage 6 NET pack gates (defconfig level; the built-.config
+          # proofs run in step 7 right after defconfig and again in
+          # step 8). Every Stage 6 symbol must be present in the
+          # defconfig exactly as committed — a missing line here means
+          # the NET block was lost, not a Kconfig resolution issue.
+          for sym in TCP_CONG_ADVANCED TCP_CONG_CUBIC TCP_CONG_BBR DEFAULT_BBR NET_SCHED NET_SCH_FQ NET_SCH_FQ_CODEL \
+                     NET_SCH_DEFAULT DEFAULT_FQ_CODEL IPV6 NETFILTER NETFILTER_ADVANCED NF_CONNTRACK NF_CONNTRACK_IPV4 \
+                     NF_CONNTRACK_IPV6 NF_NAT_IPV4 NF_NAT_IPV6 NETFILTER_XTABLES IP_NF_IPTABLES IP6_NF_IPTABLES \
+                     NETFILTER_NETLINK_QUEUE IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
+                     IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP IP_SET_HASH_IPPORTNET \
+                     IP_SET_HASH_IPMAC IP_SET_HASH_MAC IP_SET_HASH_NETPORTNET IP_SET_HASH_NET IP_SET_HASH_NETNET \
+                     IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE IP_SET_LIST_SET NETFILTER_XT_SET NF_TABLES NF_TABLES_IPV4 \
+                     NF_TABLES_IPV6 NF_TABLES_INET NF_TABLES_ARP NF_TABLES_BRIDGE NF_TABLES_NETDEV NFT_EXTHDR NFT_META \
+                     NFT_RT NFT_NUMGEN NFT_CT NFT_SET_RBTREE NFT_SET_HASH NFT_SET_BITMAP NFT_COUNTER NFT_LOG NFT_LIMIT \
+                     NFT_MASQ NFT_REDIR NFT_NAT NFT_OBJREF NFT_QUEUE NFT_QUOTA NFT_REJECT NFT_COMPAT NFT_HASH \
+                     NFT_FIB_INET NFT_SOCKET NFT_DUP_NETDEV NFT_FWD_NETDEV NFT_FIB_NETDEV NFT_CHAIN_ROUTE_IPV4 \
+                     NFT_CHAIN_ROUTE_IPV6 NFT_CHAIN_NAT_IPV4 NFT_CHAIN_NAT_IPV6 NFT_MASQ_IPV4 NFT_MASQ_IPV6 \
+                     NFT_REDIR_IPV4 NFT_REDIR_IPV6 NFT_DUP_IPV4 NFT_DUP_IPV6 NFT_FIB_IPV4 NFT_FIB_IPV6 NFT_BRIDGE_META \
+                     NFT_BRIDGE_REJECT; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage6 CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          grep -q '^CONFIG_IP_SET_MAX=65534$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage6 CONFIG_IP_SET_MAX != 65534 in defconfig"; exit 1; }
+          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage6 DEFAULT_TCP_CONG line missing in defconfig"; exit 1; }
+          grep -q '^CONFIG_DEFAULT_NET_SCH="fq_codel"$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage6 DEFAULT_NET_SCH line missing in defconfig"; exit 1; }
+          # Kconfig sources for the choice traps: DEFAULT_BBR is only
+          # visible when TCP_CONG_BBR=y, DEFAULT_FQ_CODEL only inside
+          # NET_SCH_DEFAULT when NET_SCH_FQ_CODEL is on. Assert the
+          # tree still carries those definitions (wrong base guard).
+          grep -q 'config TCP_CONG_BBR' kernel/net/ipv4/Kconfig || { echo "ERROR: TCP_CONG_BBR missing from net/ipv4/Kconfig (wrong base)"; exit 1; }
+          grep -q 'config DEFAULT_BBR' kernel/net/ipv4/Kconfig || { echo "ERROR: DEFAULT_BBR choice missing from net/ipv4/Kconfig"; exit 1; }
+          grep -q 'config NET_SCH_FQ_CODEL' kernel/net/sched/Kconfig || { echo "ERROR: NET_SCH_FQ_CODEL missing from net/sched/Kconfig"; exit 1; }
+          grep -q 'config DEFAULT_FQ_CODEL' kernel/net/sched/Kconfig || { echo "ERROR: DEFAULT_FQ_CODEL choice missing from net/sched/Kconfig"; exit 1; }
+          grep -q 'config IP_SET_MAX' kernel/net/netfilter/ipset/Kconfig || { echo "ERROR: IP_SET_MAX missing from ipset Kconfig"; exit 1; }
+          grep -q 'config NF_TABLES$' kernel/net/netfilter/Kconfig || { echo "ERROR: NF_TABLES missing from netfilter Kconfig"; exit 1; }
+          # nft_socket.c vs the backported nftables API: the phoenix
+          # BPF-5.10 backport updated nf_tables.h (ctx->afi->family,
+          # nft_parse_register_store) and the other nft_*.c files but
+          # left nft_socket.c on the 4.14 API — latent until
+          # NFT_SOCKET=y (Stage 6 run 48478643309 compile failure).
+          # Stage 6 ports nft_socket.c; gate it so it cannot regress.
+          grep -q 'ctx->afi->family' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket.c not ported to ctx->afi->family (backported nftables API)"; exit 1; }
+          grep -q 'nft_parse_register_store(ctx, tb\[NFTA_SOCKET_DREG\]' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket.c not using nft_parse_register_store"; exit 1; }
+          ! grep -q 'nft_parse_register(tb' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket.c still calls removed nft_parse_register"; exit 1; }
+          grep -q '#include <net/inet_timewait_sock.h>' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket.c missing inet_timewait_sock.h (nf_socket.h inline needs inet_twsk)"; exit 1; }
+          ! grep -q 'dreg:8' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket dreg is a bit-field (nft_parse_register_store takes its address)"; exit 1; }
+          echo "Stage 6 NET defconfig gates OK (88 symbols: BBR/fq_codel defaults, IPSet MAX 65534 + 16 types, nftables families + expressions, explicit netfilter deps)"
+          # Stage 7 KSM + power-efficient WQ gates (defconfig + source).
+          grep -q '^CONFIG_KSM=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage7 CONFIG_KSM not =y in camellia_defconfig"; exit 1; }
+          grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage7 CONFIG_WQ_POWER_EFFICIENT_DEFAULT not =y in camellia_defconfig"; exit 1; }
+          grep -q '^CONFIG_JUMP_LABEL=y$' kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage7 CONFIG_JUMP_LABEL not =y in camellia_defconfig (jump_label.o would not build; WQ 1-liner dead)"; exit 1; }
+          grep -q 'config JUMP_LABEL' kernel/arch/Kconfig || { echo "ERROR: JUMP_LABEL missing from arch/Kconfig (wrong base)"; exit 1; }
+          grep -q 'obj-$(CONFIG_JUMP_LABEL) += jump_label.o' kernel/kernel/Makefile || { echo "ERROR: jump_label.o wiring missing from kernel/Makefile"; exit 1; }
+          grep -q 'config KSM$' kernel/mm/Kconfig || { echo "ERROR: KSM missing from mm/Kconfig (wrong base)"; exit 1; }
+          grep -q 'obj-$(CONFIG_KSM) += ksm.o' kernel/mm/Makefile || { echo "ERROR: ksm.o wiring missing from mm/Makefile"; exit 1; }
+          # Runtime-off proof: KSM must ship stopped. ksm_run starts at
+          # KSM_RUN_STOP (0); merging only starts when root writes 1 to
+          # /sys/kernel/mm/ksm/run. Gate the initialiser so no future
+          # edit silently enables KSM at runtime.
+          grep -q 'static unsigned long ksm_run = KSM_RUN_STOP;' kernel/mm/ksm.c || { echo "ERROR: ksm_run does not initialise to KSM_RUN_STOP (KSM would not ship runtime-off)"; exit 1; }
+          grep -q '#define KSM_RUN_STOP' kernel/mm/ksm.c || { echo "ERROR: KSM_RUN_STOP define missing from mm/ksm.c"; exit 1; }
+          grep -q 'config WQ_POWER_EFFICIENT_DEFAULT' kernel/kernel/power/Kconfig || { echo "ERROR: WQ_POWER_EFFICIENT_DEFAULT missing from kernel/power/Kconfig"; exit 1; }
+          grep -q 'WQ_POWER_EFFICIENT' kernel/include/linux/workqueue.h || { echo "ERROR: WQ_POWER_EFFICIENT flag missing from workqueue.h"; exit 1; }
+          grep -q 'extern struct workqueue_struct \*system_power_efficient_wq;' kernel/include/linux/workqueue.h || { echo "ERROR: system_power_efficient_wq missing from workqueue.h"; exit 1; }
+          grep -q 'wq_power_efficient = IS_ENABLED(CONFIG_WQ_POWER_EFFICIENT_DEFAULT)' kernel/kernel/workqueue.c || { echo "ERROR: wq_power_efficient default plumbing missing from workqueue.c"; exit 1; }
+          # jump_label 1-liner (6.6 S3): rate-limit deferred work must
+          # queue on system_power_efficient_wq, and the old system_wq
+          # schedule_delayed_work form must be gone.
+          grep -q 'queue_delayed_work(system_power_efficient_wq, work, rate_limit)' kernel/kernel/jump_label.c || { echo "ERROR: jump_label.c not using system_power_efficient_wq (Stage 7 1-liner missing)"; exit 1; }
+          ! grep -q 'schedule_delayed_work(work, rate_limit)' kernel/kernel/jump_label.c || { echo "ERROR: jump_label.c still schedules on system_wq (old schedule_delayed_work form present)"; exit 1; }
+          echo "Stage 7 KSM+WQ defconfig/source gates OK (KSM=y runtime-off via KSM_RUN_STOP, WQ_POWER_EFFICIENT_DEFAULT=y, JUMP_LABEL=y, jump_label on system_power_efficient_wq)"
+          # Stage 8 ramoops gates (defconfig + DT source + driver).
+          # PSTORE set was already =y before Stage 8; gate it so the
+          # node can never ship without its driver (or vice versa).
+          for sym in PSTORE PSTORE_RAM PSTORE_CONSOLE PSTORE_PMSG; do
+            grep -q "^CONFIG_${sym}=y$" kernel/arch/arm64/configs/camellia_defconfig || { echo "ERROR: Stage8 CONFIG_${sym} not =y in camellia_defconfig"; exit 1; }
+          done
+          grep -q 'config PSTORE_RAM' kernel/fs/pstore/Kconfig || { echo "ERROR: PSTORE_RAM missing from fs/pstore/Kconfig (wrong base)"; exit 1; }
+          grep -q '{ .compatible = "ramoops" }' kernel/fs/pstore/ram.c || { echo "ERROR: ramoops of_match missing from fs/pstore/ram.c"; exit 1; }
+          for prop in record-size console-size ftrace-size pmsg-size ecc-size; do
+            grep -q "\"${prop}\"" kernel/fs/pstore/ram.c || { echo "ERROR: ramoops DT property ${prop} not parsed by fs/pstore/ram.c"; exit 1; }
+          done
+          # DT node: exact strings as committed in mt6833.dts.
+          DTS=kernel/arch/arm64/boot/dts/mediatek/mt6833.dts
+          grep -q 'ramoops@60000000 {' "$DTS" || { echo "ERROR: ramoops@60000000 node missing from mt6833.dts"; exit 1; }
+          grep -q 'compatible = "ramoops";' "$DTS" || { echo "ERROR: ramoops compatible missing"; exit 1; }
+          grep -q 'reg = <0 0x60000000 0 0x100000>;' "$DTS" || { echo "ERROR: ramoops reg != 0x60000000+0x100000"; exit 1; }
+          grep -q 'record-size = <0x20000>;' "$DTS" || { echo "ERROR: ramoops record-size != 0x20000"; exit 1; }
+          grep -q 'console-size = <0x20000>;' "$DTS" || { echo "ERROR: ramoops console-size != 0x20000"; exit 1; }
+          grep -q 'pmsg-size = <0x20000>;' "$DTS" || { echo "ERROR: ramoops pmsg-size != 0x20000"; exit 1; }
+          grep -q 'ftrace-size = <0>;' "$DTS" || { echo "ERROR: ramoops ftrace-size != 0 (PSTORE_FTRACE off)"; exit 1; }
+          grep -q 'ecc-size = <16>;' "$DTS" || { echo "ERROR: ramoops ecc-size != 16"; exit 1; }
+          # Structural proof: ramoops is the first reserved-memory
+          # child (reserved before dynamic carveouts allocate), its
+          # reg is the only fixed reg in the node (no fixed-region
+          # overlap possible), and it sits inside the memory node
+          # below the framebuffer base.
+          python3 - <<'PYEOF'
+          import re
+          s = open("kernel/arch/arm64/boot/dts/mediatek/mt6833.dts").read()
+          blk = s[s.index("reserved_memory: reserved-memory"):]
+          blk = blk[:blk.index("\n\t};")]
+          assert blk.index("ramoops@60000000") < blk.index("reserve-memory-ssmr"), "ramoops is not the first reserved-memory child"
+          regs = re.findall(r"reg = <([^>]+)>;", blk)
+          assert regs == ["0 0x60000000 0 0x100000"], f"unexpected fixed regs in reserved-memory: {regs}"
+          m = re.search(r'device_type = "memory";\s*reg = <0 (0x[0-9a-fA-F]+) 0 (0x[0-9a-fA-F]+)>;', s)
+          assert m, "memory node reg not found"
+          base, size = int(m.group(1), 16), int(m.group(2), 16)
+          assert base <= 0x60000000 and 0x60000000 + 0x100000 <= base + size, "ramoops region outside memory node"
+          assert 0x60000000 + 0x100000 <= 0x7E605000, "ramoops region reaches framebuffer base"
+          assert (0x100000 - 0x20000 - 0x20000 - 0) // 0x20000 == 6, "ramoops layout math changed"
+          print("Stage 8 DT structural gates OK (ramoops first child, sole fixed reg, inside memory, 6 records)")
+          PYEOF
+          echo "Stage 8 ramoops defconfig/DT gates OK (PSTORE set =y, ramoops@60000000 1MB, record/console/pmsg 128K, ecc 16)"
+
+      - name: 5. Clone SukiSU-Ultra @ pin, apply compat + SUSFS wiring, link driver
+        run: |
+          set -eo pipefail
+          rm -rf kernel/KernelSU
+          # Canonical URL: upstream renamed SukiSU-Ultra/SukiSU-Ultra ->
+          # SukiSU-Nova/SukiSU-Nova (old URL 301-redirects; pinned SHA
+          # 645ef986 still resolves there, verified 2026-12-09).
+          git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git kernel/KernelSU
+          git -C kernel/KernelSU checkout -b build "$SUKISU_SHA"
+          COUNT="$(git -C kernel/KernelSU rev-list --count HEAD)"
+          echo "SukiSU-Ultra commit count: $COUNT (expect $SUKISU_COMMITS)"
+          [ "$COUNT" = "$SUKISU_COMMITS" ] || { echo "ERROR: commit count mismatch (KSU_VERSION would not be $KSU_VERSION)"; exit 1; }
+          CALC="$((40000 + COUNT - 2815))"
+          echo "KSU_VERSION computes to: $CALC (expect $KSU_VERSION)"
+          [ "$CALC" = "$KSU_VERSION" ] || { echo "ERROR: KSU_VERSION mismatch"; exit 1; }
+          # Upstream dropped its tags in the rename; re-create the release
+          # tag locally so KSU_VERSION_FULL reads v4.3.0-r2-645ef986@build
+          # (cosmetic only: KSU_VERSION comes from the local count).
+          git -C kernel/KernelSU tag v4.3.0-r2 "$SUKISU_SHA" || true
+          # Phoenix 4.14 compat patch (Voice-A v3-compat-4.14.patch +
+          # phoenix amendments: LSM hlist forced, objsec.h blob offsets,
+          # seccomp cache no-op below 5.9; 34 files / 113 hunks, verified
+          # clean on the pristine pin).
+          git -C kernel/KernelSU apply --check "$GITHUB_WORKSPACE/kernel/sukisu-compat-4.14-phoenix.patch"
+          git -C kernel/KernelSU apply "$GITHUB_WORKSPACE/kernel/sukisu-compat-4.14-phoenix.patch"
+          # KSU-side SUSFS wiring (Voice-A v3 susfs-sukisu-main.patch,
+          # unchanged; applies after the compat patch, as in v3 step 5e).
+          git -C kernel/KernelSU apply --check "$GITHUB_WORKSPACE/kernel/susfs-sukisu-main.patch"
+          git -C kernel/KernelSU apply "$GITHUB_WORKSPACE/kernel/susfs-sukisu-main.patch"
+          git -C kernel/KernelSU diff --stat | tail -3
+          grep -q 'KSU_PHOENIX_LSM_HLIST' kernel/KernelSU/kernel/hook/lsm_hook.c || { echo "ERROR: phoenix LSM hlist amendment missing after patch"; exit 1; }
+          grep -q 'config KSU_SUSFS' kernel/KernelSU/kernel/Kconfig || { echo "ERROR: KSU_SUSFS Kconfig missing after SUSFS wiring patch"; exit 1; }
+          grep -q 'ksu_handle_sys_reboot' kernel/KernelSU/kernel/supercall/dispatch.c || { echo "ERROR: SUSFS reboot dispatch missing in driver"; exit 1; }
+          grep -q 'susfs_is_current_ksu_domain' kernel/KernelSU/kernel/selinux/selinux.c || { echo "ERROR: SUSFS domain helpers missing in driver"; exit 1; }
+          # setresuid: dispatcher registration must be unconditional (no
+          # CONFIG_KSU_SUSFS guard — that guard is FinaSU's, and is why r4
+          # needed the inline call) and the handler must be the 2-arg form.
+          grep -q 'ksu_register_syscall_hook(__NR_setresuid, ksu_hook_setresuid)' kernel/KernelSU/kernel/hook/syscall_hook_manager.c || { echo "ERROR: setresuid dispatcher registration missing in SukiSU"; exit 1; }
+          grep -q 'int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)' kernel/KernelSU/kernel/hook/setuid_hook.c || { echo "ERROR: SukiSU 2-arg setresuid handler missing"; exit 1; }
+          grep -q 'ksu_handle_setresuid(old_uid, current_uid().val)' kernel/KernelSU/kernel/hook/syscall_event_bridge.c || { echo "ERROR: SukiSU post-commit setresuid bridge call missing"; exit 1; }
+          # Driver symlink (commit helper cannot write mode-120000
+          # blobs; recreate exactly as Voice-A base / Stage 2).
+          ln -sfn ../KernelSU/kernel kernel/drivers/kernelsu
+          test -L kernel/drivers/kernelsu
+          test -f kernel/drivers/kernelsu/Kconfig
+          echo "SukiSU-Ultra driver OK (pin $SUKISU_SHA, count $COUNT, compat + SUSFS wiring applied, symlink in place)"
+
+      - name: 6. Add swap (runner headroom, best-effort)
+        run: |
+          set -eo pipefail
+          sudo fallocate -l 10G /swapfile2 || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=10240 || true
+          sudo chmod 600 /swapfile2 || true
+          sudo mkswap /swapfile2 || true
+          sudo swapon /swapfile2 || true
+          free -h
+          swapon --show || true
+
+      - name: 7. Build Image.gz + dtbs (ZyC recipe + SukiSU preinit)
+        run: |
+          set -eo pipefail
+          cd kernel
+          export PATH="$HOME/toolchains/ZyC-clang-22.0.0/bin:$PATH"
+          export CC=clang
+          export LD=ld.lld
+          clang --version | head -1
+          mkdir -p out
+          make O=out ARCH=arm64 camellia_defconfig 2>&1 | tee "$GITHUB_WORKSPACE/defconfig.log"
+          # Stage 6 fail-fast gate on the resolved .config (before the
+          # long compile): proves the BBR/fq_codel choices actually
+          # resolved (the 6.6 Stage 9 choice-visibility trap) and that
+          # no NET symbol was silently dropped by an unmet dependency.
+          echo "Stage 6 resolved .config (NET):"
+          grep -E '^CONFIG_(DEFAULT_TCP_CONG|DEFAULT_NET_SCH|IP_SET_MAX|TCP_CONG_BBR|DEFAULT_BBR|NET_SCH_FQ_CODEL|DEFAULT_FQ_CODEL|NF_TABLES)=' out/.config || true
+          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"$' out/.config || { echo "ERROR: DEFAULT_TCP_CONG is not bbr in resolved .config (BBR choice did not resolve)"; exit 1; }
+          grep -q '^CONFIG_DEFAULT_NET_SCH="fq_codel"$' out/.config || { echo "ERROR: DEFAULT_NET_SCH is not fq_codel in resolved .config (fq_codel choice did not resolve)"; exit 1; }
+          grep -q '^CONFIG_IP_SET_MAX=65534$' out/.config || { echo "ERROR: IP_SET_MAX != 65534 in resolved .config"; exit 1; }
+          for sym in TCP_CONG_ADVANCED TCP_CONG_CUBIC TCP_CONG_BBR DEFAULT_BBR NET_SCHED NET_SCH_FQ NET_SCH_FQ_CODEL \
+                     NET_SCH_DEFAULT DEFAULT_FQ_CODEL IPV6 NETFILTER NETFILTER_ADVANCED NF_CONNTRACK NF_CONNTRACK_IPV4 \
+                     NF_CONNTRACK_IPV6 NF_NAT_IPV4 NF_NAT_IPV6 NETFILTER_XTABLES IP_NF_IPTABLES IP6_NF_IPTABLES \
+                     NETFILTER_NETLINK_QUEUE IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
+                     IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP IP_SET_HASH_IPPORTNET \
+                     IP_SET_HASH_IPMAC IP_SET_HASH_MAC IP_SET_HASH_NETPORTNET IP_SET_HASH_NET IP_SET_HASH_NETNET \
+                     IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE IP_SET_LIST_SET NETFILTER_XT_SET NF_TABLES NF_TABLES_IPV4 \
+                     NF_TABLES_IPV6 NF_TABLES_INET NF_TABLES_ARP NF_TABLES_BRIDGE NF_TABLES_NETDEV NFT_EXTHDR NFT_META \
+                     NFT_RT NFT_NUMGEN NFT_CT NFT_SET_RBTREE NFT_SET_HASH NFT_SET_BITMAP NFT_COUNTER NFT_LOG NFT_LIMIT \
+                     NFT_MASQ NFT_REDIR NFT_NAT NFT_OBJREF NFT_QUEUE NFT_QUOTA NFT_REJECT NFT_COMPAT NFT_HASH \
+                     NFT_FIB_INET NFT_SOCKET NFT_DUP_NETDEV NFT_FWD_NETDEV NFT_FIB_NETDEV NFT_CHAIN_ROUTE_IPV4 \
+                     NFT_CHAIN_ROUTE_IPV6 NFT_CHAIN_NAT_IPV4 NFT_CHAIN_NAT_IPV6 NFT_MASQ_IPV4 NFT_MASQ_IPV6 \
+                     NFT_REDIR_IPV4 NFT_REDIR_IPV6 NFT_DUP_IPV4 NFT_DUP_IPV6 NFT_FIB_IPV4 NFT_FIB_IPV6 NFT_BRIDGE_META \
+                     NFT_BRIDGE_REJECT; do
+            grep -q "^CONFIG_${sym}=y$" out/.config || { echo "ERROR: Stage6 CONFIG_${sym} dropped in resolved .config (unmet dependency)"; exit 1; }
+          done
+          for sym in NF_NAT NFT_FIB NFT_REJECT_IPV4 NFT_REJECT_IPV6 NFT_REJECT_INET NF_DUP_NETDEV NETFILTER_NETLINK; do
+            grep -q "^CONFIG_${sym}=y$" out/.config || { echo "ERROR: Stage6 derived CONFIG_${sym} not =y in resolved .config"; exit 1; }
+          done
+          echo "Stage 6 NET resolved-.config gates OK (DEFAULT_TCP_CONG=bbr, DEFAULT_NET_SCH=fq_codel, IP_SET_MAX=65534, all NET + derived symbols =y)"
+          echo "Stage 7 resolved .config (KSM/WQ):"
+          grep -E '^CONFIG_(KSM|WQ_POWER_EFFICIENT_DEFAULT|JUMP_LABEL)=' out/.config || true
+          grep -q '^CONFIG_KSM=y$' out/.config || { echo "ERROR: CONFIG_KSM dropped in resolved .config (unmet dependency)"; exit 1; }
+          grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' out/.config || { echo "ERROR: CONFIG_WQ_POWER_EFFICIENT_DEFAULT dropped in resolved .config"; exit 1; }
+          grep -q '^CONFIG_JUMP_LABEL=y$' out/.config || { echo "ERROR: CONFIG_JUMP_LABEL dropped in resolved .config (HAVE_ARCH_JUMP_LABEL unmet?)"; exit 1; }
+          echo "Stage 7 KSM+WQ resolved-.config gates OK (KSM=y, WQ_POWER_EFFICIENT_DEFAULT=y, JUMP_LABEL=y)"
+          echo "Stage 8 resolved .config (PSTORE):"
+          grep -E '^CONFIG_(PSTORE|PSTORE_RAM|PSTORE_CONSOLE|PSTORE_PMSG|PSTORE_FTRACE)=' out/.config || true
+          for sym in PSTORE PSTORE_RAM PSTORE_CONSOLE PSTORE_PMSG; do
+            grep -q "^CONFIG_${sym}=y$" out/.config || { echo "ERROR: CONFIG_${sym} dropped in resolved .config (unmet dependency)"; exit 1; }
+          done
+          echo "Stage 8 ramoops resolved-.config gates OK (PSTORE/PSTORE_RAM/PSTORE_CONSOLE/PSTORE_PMSG =y)"
+          # SukiSU preinit is conditional on the UAPI headers existing
+          # (Kbuild gates preinit.o/blob.o on the unistd.h wildcard);
+          # there is no KSU_REQUIRE_PREINIT in SukiSU, so step 8 greps
+          # the build log for preinit.o/blob.o instead.
+          make O=out ARCH=arm64 headers_install 2>&1 | tee "$GITHUB_WORKSPACE/headers_install.log"
+          test -f out/usr/include/linux/unistd.h || { echo "ERROR: headers_install did not produce out/usr/include/linux/unistd.h"; exit 1; }
+          make -j"$(nproc --all)" O=out \
+            ARCH=arm64 \
+            CC="clang" \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            KCFLAGS="-Wno-error=default-const-init-var-unsafe" \
+            KSU_EXPECTED_SIZE="$KSU_EXPECTED_SIZE" \
+            KSU_EXPECTED_HASH="$KSU_EXPECTED_HASH" \
+            KSU_PACKAGE_NAME="$KSU_PACKAGE_NAME" \
+            Image.gz dtbs mediatek/mt6833.dtb 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          ls -lh out/arch/arm64/boot/Image.gz
+          find out/arch/arm64/boot -name '*.dtb' | head -5 || true
+
+      - name: 8. VERIFY (post-build) — gate, stops the job before packaging on any failure
+        run: |
+          set -eo pipefail
+          grep -F "SukiSU-Ultra version: $KSU_VERSION" build.log || { echo "ERROR: Kbuild did not report SukiSU-Ultra version $KSU_VERSION"; exit 1; }
+          grep -F "preinit/preinit.o" build.log || { echo "ERROR: preinit.o not in build log (preinit is off — headers_install did not take)"; exit 1; }
+          grep -F "preinit/blob.o" build.log || { echo "ERROR: blob.o not in build log (preinit is off)"; exit 1; }
+          grep -F "KernelSU Manager package name: $KSU_PACKAGE_NAME" build.log || { echo "ERROR: manager package name mismatch in build log"; exit 1; }
+          echo "built .config eBPF symbols:"
+          grep -E '^#? ?CONFIG_(BPF|BPF_SYSCALL|CGROUP_BPF|BPF_JIT|BPF_JIT_ALWAYS_ON|BPF_EVENTS|NET_CLS_BPF|NET_ACT_BPF|LWTUNNEL|LWTUNNEL_BPF|NETFILTER_XT_MATCH_BPF|INET_DIAG|INET_TCP_DIAG|INET_UDP_DIAG|SOCK_CGROUP_DATA)[= ]' kernel/out/.config || true
+          for sym in BPF BPF_SYSCALL CGROUP_BPF BPF_JIT BPF_EVENTS \
+                     NET_CLS_BPF NET_ACT_BPF LWTUNNEL LWTUNNEL_BPF NETFILTER_XT_MATCH_BPF \
+                     INET_DIAG INET_TCP_DIAG INET_UDP_DIAG SOCK_CGROUP_DATA; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          ! grep -q '^# CONFIG_BPF_JIT_ALWAYS_ON is not set$' kernel/out/.config || { echo "ERROR: CONFIG_BPF_JIT_ALWAYS_ON explicitly off in built .config"; exit 1; }
+          grep -q '^CONFIG_TOUCHSCREEN_FTS=y$' kernel/out/.config || { echo "ERROR: CONFIG_TOUCHSCREEN_FTS off in built .config"; exit 1; }
+          echo ".config phoenix gates OK (eBPF set, FTS8722 on)"
+          # SukiSU + SUSFS gates (SUSFS stays live; KPM off, no hook-backend symbol).
+          for sym in KSU EXT4_FS OVERLAY_FS KALLSYMS_ALL KPROBES \
+                     KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
+                     KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                     KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          ! grep -q '^CONFIG_KPM=y$' kernel/out/.config || { echo "ERROR: CONFIG_KPM is on (must stay off, round-1 rule)"; exit 1; }
+          ! grep -q '^CONFIG_KSU_HOOK_TRACEPOINT=y$' kernel/out/.config || { echo "ERROR: CONFIG_KSU_HOOK_TRACEPOINT in built .config (symbol must not exist in SukiSU)"; exit 1; }
+          echo ".config SukiSU/SUSFS gates OK (KSU 41150, kprobes+tracepoint hooks, SUSFS + 9 sub-options, KPM off)"
+          # Stage 5 preservation, post-build (mirrors phoenix-stage5.yml gates).
+          for sym in CRYPTO_ZSTD IOSCHED_BFQ BFQ_GROUP_IOSCHED; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage5 CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          grep -q 'elevator_get(q, "bfq", false)' kernel/block/elevator.c || { echo "ERROR: Stage5 BFQ mq default missing in elevator.c"; exit 1; }
+          grep -q 'default_compressor = "lz4"' kernel/drivers/block/zram/zram_drv.c || { echo "ERROR: Stage5 zram default compressor is not lz4"; exit 1; }
+          grep -q 'int vm_swappiness = 100;' kernel/mm/vmscan.c || { echo "ERROR: Stage5 vm_swappiness default != 100"; exit 1; }
+          grep -q 'tunables->up_rate_limit_us = 500;' kernel/kernel/sched/cpufreq_schedutil.c || { echo "ERROR: Stage5 Gaming schedutil default missing post-build"; exit 1; }
+          grep -q '#define DEFAULT_DVFS_MARGIN 150' kernel/drivers/misc/mediatek/gpu/ged/src/ged_dvfs.c || { echo "ERROR: Stage5 Gaming GED margin missing post-build"; exit 1; }
+          grep -q 'TZCPU_INITCFG_TRIP_1_TEMP.*(68000)' kernel/drivers/misc/mediatek/thermal/mt6833/inc/tzcpu_initcfg.h || { echo "ERROR: Stage5 Gaming thermal trip missing post-build"; exit 1; }
+          echo ".config Stage 5 RAM+Gaming gates OK"
+          # Stage 5 fast-charge pack gates (built outputs, mirroring
+          # phoenix-stage5.yml @ a9bb2801): charger stack compiled in,
+          # driver clamp symbol present in the built objects (Image.gz
+          # carries the clamps; Stage 8 also flashes the built dtb via
+          # dtb.img in step 9, whose DT values agree with the clamps).
+          for sym in MTK_CHARGER MT6360_PMU_CHARGER MTK_SOFT_HVDCP_2; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          test -f kernel/out/drivers/power/supply/mediatek/charger/mtk_charger.o || { echo "ERROR: mtk_charger.o missing from build output"; exit 1; }
+          grep -aq 's5_charge_cc_cap_ua' kernel/out/drivers/power/supply/mediatek/charger/mtk_charger.o || { echo "ERROR: s5_charge_cc_cap_ua not in built mtk_charger.o"; exit 1; }
+          grep -aq 's5_charge_cc_cap_ua' kernel/out/drivers/power/supply/mediatek/charger/mtk_switch_charging2.o || { echo "ERROR: s5_charge_cc_cap_ua not referenced by built mtk_switch_charging2.o"; exit 1; }
+          grep -q 'sw_jeita->cc = s5_charge_cc_cap_ua(info)' kernel/drivers/power/supply/mediatek/charger/mtk_charger.c || { echo "ERROR: JEITA cc clamp missing post-build"; exit 1; }
+          grep -q 'ac_charger_current = <2500000>;' kernel/arch/arm64/boot/dts/mediatek/mt6833.dts || { echo "ERROR: built tree ac_charger_current != 2500000"; exit 1; }
+          test -f kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb || ls kernel/out/arch/arm64/boot/dts/mediatek/ || { echo "ERROR: no dtb output"; exit 1; }
+          echo "Stage 5 fast-charge gates OK (charger stack on, clamp symbol in built objects, dtb built; Stage 8 flashes it as dtb.img)"
+          # Stage 6 NET pack gates (post-build, built .config + objects).
+          grep -q '^CONFIG_DEFAULT_TCP_CONG="bbr"$' kernel/out/.config || { echo "ERROR: DEFAULT_TCP_CONG is not bbr in built .config"; exit 1; }
+          grep -q '^CONFIG_DEFAULT_NET_SCH="fq_codel"$' kernel/out/.config || { echo "ERROR: DEFAULT_NET_SCH is not fq_codel in built .config"; exit 1; }
+          grep -q '^CONFIG_IP_SET_MAX=65534$' kernel/out/.config || { echo "ERROR: IP_SET_MAX != 65534 in built .config"; exit 1; }
+          for sym in TCP_CONG_ADVANCED TCP_CONG_CUBIC TCP_CONG_BBR DEFAULT_BBR NET_SCHED NET_SCH_FQ NET_SCH_FQ_CODEL \
+                     NET_SCH_DEFAULT DEFAULT_FQ_CODEL IPV6 NETFILTER NETFILTER_ADVANCED NF_CONNTRACK NF_CONNTRACK_IPV4 \
+                     NF_CONNTRACK_IPV6 NF_NAT_IPV4 NF_NAT_IPV6 NETFILTER_XTABLES IP_NF_IPTABLES IP6_NF_IPTABLES \
+                     NETFILTER_NETLINK_QUEUE IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
+                     IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP IP_SET_HASH_IPPORTNET \
+                     IP_SET_HASH_IPMAC IP_SET_HASH_MAC IP_SET_HASH_NETPORTNET IP_SET_HASH_NET IP_SET_HASH_NETNET \
+                     IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE IP_SET_LIST_SET NETFILTER_XT_SET NF_TABLES NF_TABLES_IPV4 \
+                     NF_TABLES_IPV6 NF_TABLES_INET NF_TABLES_ARP NF_TABLES_BRIDGE NF_TABLES_NETDEV NFT_EXTHDR NFT_META \
+                     NFT_RT NFT_NUMGEN NFT_CT NFT_SET_RBTREE NFT_SET_HASH NFT_SET_BITMAP NFT_COUNTER NFT_LOG NFT_LIMIT \
+                     NFT_MASQ NFT_REDIR NFT_NAT NFT_OBJREF NFT_QUEUE NFT_QUOTA NFT_REJECT NFT_COMPAT NFT_HASH \
+                     NFT_FIB_INET NFT_SOCKET NFT_DUP_NETDEV NFT_FWD_NETDEV NFT_FIB_NETDEV NFT_CHAIN_ROUTE_IPV4 \
+                     NFT_CHAIN_ROUTE_IPV6 NFT_CHAIN_NAT_IPV4 NFT_CHAIN_NAT_IPV6 NFT_MASQ_IPV4 NFT_MASQ_IPV6 \
+                     NFT_REDIR_IPV4 NFT_REDIR_IPV6 NFT_DUP_IPV4 NFT_DUP_IPV6 NFT_FIB_IPV4 NFT_FIB_IPV6 NFT_BRIDGE_META \
+                     NFT_BRIDGE_REJECT; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage6 CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          for sym in NF_NAT NFT_FIB NFT_REJECT_IPV4 NFT_REJECT_IPV6 NFT_REJECT_INET NF_DUP_NETDEV NETFILTER_NETLINK; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: Stage6 derived CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          test -f kernel/out/net/ipv4/tcp_bbr.o || { echo "ERROR: tcp_bbr.o missing from build output"; exit 1; }
+          test -f kernel/out/net/sched/sch_fq_codel.o || { echo "ERROR: sch_fq_codel.o missing from build output"; exit 1; }
+          test -f kernel/out/net/sched/sch_fq.o || { echo "ERROR: sch_fq.o missing from build output"; exit 1; }
+          test -f kernel/out/net/netfilter/ipset/ip_set.o || { echo "ERROR: ip_set.o missing from build output"; exit 1; }
+          test -f kernel/out/net/netfilter/nf_tables.o || { echo "ERROR: nf_tables.o missing from build output"; exit 1; }
+          echo ".config Stage 6 NET gates OK (BBR default, fq_codel default, IPSet MAX 65534, nftables on; tcp_bbr/sch_fq_codel/sch_fq/ip_set/nf_tables objects built)"
+          # Stage 7 KSM + WQ gates (post-build, built .config + objects).
+          grep -q '^CONFIG_KSM=y$' kernel/out/.config || { echo "ERROR: CONFIG_KSM off in built .config"; exit 1; }
+          grep -q '^CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y$' kernel/out/.config || { echo "ERROR: CONFIG_WQ_POWER_EFFICIENT_DEFAULT off in built .config"; exit 1; }
+          grep -q '^CONFIG_JUMP_LABEL=y$' kernel/out/.config || { echo "ERROR: CONFIG_JUMP_LABEL off in built .config"; exit 1; }
+          test -f kernel/out/mm/ksm.o || { echo "ERROR: ksm.o missing from build output (KSM did not build)"; exit 1; }
+          grep -aq 'ksm' kernel/out/mm/ksm.o || { echo "ERROR: ksm.o carries no ksm strings"; exit 1; }
+          test -f kernel/out/kernel/jump_label.o || { echo "ERROR: jump_label.o missing from build output"; exit 1; }
+          test -f kernel/out/arch/arm64/kernel/jump_label.o || { echo "ERROR: arch/arm64/kernel/jump_label.o missing (arm64 jump-label transform not built)"; exit 1; }
+          grep -aq 'system_power_efficient_wq' kernel/out/kernel/jump_label.o || { echo "ERROR: jump_label.o does not reference system_power_efficient_wq (1-liner did not compile in)"; exit 1; }
+          grep -q 'queue_delayed_work(system_power_efficient_wq, work, rate_limit)' kernel/kernel/jump_label.c || { echo "ERROR: jump_label.c 1-liner missing post-build"; exit 1; }
+          grep -q 'static unsigned long ksm_run = KSM_RUN_STOP;' kernel/mm/ksm.c || { echo "ERROR: KSM runtime-off initialiser missing post-build"; exit 1; }
+          echo ".config Stage 7 KSM+WQ gates OK (KSM=y + ksm.o built, WQ_POWER_EFFICIENT_DEFAULT=y, JUMP_LABEL=y, jump_label.o + arch jump_label.o built, jump_label.o references system_power_efficient_wq)"
+          # Stage 8 ramoops gates (post-build: built .config, ram.o,
+          # and the built DTB decompiled — the delivery proof starts
+          # here and is repeated on the packaged dtb.img in step 9).
+          for sym in PSTORE PSTORE_RAM PSTORE_CONSOLE PSTORE_PMSG; do
+            grep -q "^CONFIG_${sym}=y$" kernel/out/.config || { echo "ERROR: CONFIG_${sym} off in built .config"; exit 1; }
+          done
+          test -f kernel/out/fs/pstore/ram.o || { echo "ERROR: fs/pstore/ram.o missing from build output (ramoops driver did not build)"; exit 1; }
+          grep -aq 'ramoops' kernel/out/fs/pstore/ram.o || { echo "ERROR: ram.o carries no ramoops strings"; exit 1; }
+          DTB=kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb
+          test -f "$DTB" || { echo "ERROR: mt6833.dtb missing from build output"; exit 1; }
+          python3 - <<'PYEOF'
+          data = open("kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb", "rb").read()
+          print(f"mt6833.dtb size: {len(data)} bytes")
+          assert data[:4] == b"\xd0\x0d\xfe\xed", "mt6833.dtb magic mismatch (not an FDT)"
+          assert len(data) > 50000, "mt6833.dtb suspiciously small"
+          assert b"ramoops" in data, "ramoops string not in built dtb"
+          assert b"__symbols__" in data, "__symbols__ missing from dtb (LK dtbo overlay merge would fail)"
+          assert b"reserved-memory" in data, "reserved-memory node missing from dtb"
+          print("Stage 8 dtb binary gates OK (FDT magic, ramoops + __symbols__ + reserved-memory present)")
+          PYEOF
+          DTC=kernel/out/scripts/dtc/dtc
+          test -x "$DTC" || { echo "ERROR: built dtc missing at $DTC"; exit 1; }
+          "$DTC" -I dtb -O dts -o dtb-decompiled.dts "$DTB"
+          grep -q 'ramoops@60000000' dtb-decompiled.dts || { echo "ERROR: decompiled dtb has no ramoops@60000000 node"; exit 1; }
+          grep -q 'compatible = "ramoops"' dtb-decompiled.dts || { echo "ERROR: decompiled dtb ramoops compatible missing"; exit 1; }
+          grep -q 'reg = <0x00 0x60000000 0x00 0x100000>' dtb-decompiled.dts || { echo "ERROR: decompiled dtb ramoops reg mismatch"; exit 1; }
+          grep -q 'record-size = <0x20000>' dtb-decompiled.dts || { echo "ERROR: decompiled dtb record-size mismatch"; exit 1; }
+          grep -q 'console-size = <0x20000>' dtb-decompiled.dts || { echo "ERROR: decompiled dtb console-size mismatch"; exit 1; }
+          grep -q 'pmsg-size = <0x20000>' dtb-decompiled.dts || { echo "ERROR: decompiled dtb pmsg-size mismatch"; exit 1; }
+          grep -q 'ecc-size = <0x10>' dtb-decompiled.dts || { echo "ERROR: decompiled dtb ecc-size mismatch"; exit 1; }
+          grep -q '__symbols__' dtb-decompiled.dts || { echo "ERROR: decompiled dtb has no __symbols__ (dtbo merge would fail)"; exit 1; }
+          grep -A3 'ramoops@60000000' dtb-decompiled.dts
+          echo "Stage 8 ramoops dtb gates OK (ram.o built, dtb decompiles with ramoops@60000000 1MB + __symbols__)"
+          python3 - <<'PYEOF'
+          import re, zlib
+          p = "kernel/out/arch/arm64/boot/Image.gz"
+          data = open(p, "rb").read()
+          print(f"Image.gz size: {len(data)} bytes")
+          assert len(data) > 5_000_000, "Image.gz suspiciously small"
+          d = zlib.decompressobj(31)
+          raw = d.decompress(data)
+          m = re.search(rb"Linux version [ -~]{10,140}", raw)
+          assert m, "kernel banner not found in decompressed image"
+          banner = m.group(0).decode()
+          print("banner:", banner)
+          assert "4.14.357-openela-rc1" in banner, "banner mismatch: wrong base"
+          assert b"5.10.239" in raw, "5.10.239 spoof string not in image"
+          ksu = raw.count(b"KernelSU")
+          print("KernelSU string hits:", ksu)
+          assert ksu > 100, "too few KernelSU strings (driver did not build in)"
+          susfs = raw.count(b"SUSFS")
+          print("SUSFS string hits:", susfs)
+          assert susfs > 0, "no SUSFS strings in the image (SUSFS did not build in)"
+          suki = raw.count(b"SukiSU")
+          print("SukiSU string hits:", suki)
+          assert suki > 0, "no SukiSU strings in the image (wrong driver built in)"
+          assert b"com.sukisu.nova" in raw, "manager package com.sukisu.nova not in image"
+          assert b"fq_codel" in raw, "fq_codel string not in image (sch_fq_codel did not build in)"
+          assert b"ip_set" in raw, "ip_set string not in image (IPSet did not build in)"
+          assert b"nf_tables" in raw, "nf_tables string not in image (nftables did not build in)"
+          print("NET image strings OK (fq_codel, ip_set, nf_tables)")
+          assert b"pages_shared" in raw, "pages_shared string not in image (ksm.o did not build in)"
+          assert b"pages_sharing" in raw, "pages_sharing string not in image (ksm.o did not build in)"
+          assert b"system_power_efficient_wq" in raw, "system_power_efficient_wq string not in image"
+          print("Stage 7 image strings OK (pages_shared, pages_sharing, system_power_efficient_wq)")
+          assert b"console-ramoops" in raw, "console-ramoops string not in image (pstore console did not build in)"
+          assert b"pmsg-ramoops" in raw, "pmsg-ramoops string not in image (pstore pmsg did not build in)"
+          assert raw.count(b"ramoops") > 5, "too few ramoops strings in image (ram.o did not build in)"
+          print("Stage 8 image strings OK (console-ramoops, pmsg-ramoops, ramoops)")
+          print("ALL IMAGE CHECKS PASSED")
+          PYEOF
+
+      - name: 9. Package AnyKernel3 zip (Addster09 AK3 + Stage 8 dtb.img delivery)
+        run: |
+          set -eo pipefail
+          git clone https://github.com/Addster09/AnyKernel3.git AnyKernel3
+          git -C AnyKernel3 checkout "$AK3_SHA"
+          # Stage 8 delivery mechanism gate: the pinned scaffold must
+          # still prefer a zip-root dtb.img over the boot image's own
+          # dtb and copy it into the split image before repack. If a
+          # future scaffold pin drops this, fail here instead of
+          # shipping an inert DT change.
+          grep -q 'for i in $AKHOME/$fdt $AKHOME/$fdt.img $SPLITIMG/$fdt' AnyKernel3/tools/ak3-core.sh || { echo "ERROR: AK3 scaffold dtb.img preference loop missing (dtb delivery mechanism changed)"; exit 1; }
+          grep -qF 'cp -f $(eval echo \$$i) $i' AnyKernel3/tools/ak3-core.sh || { echo "ERROR: AK3 scaffold dtb copy-into-splitimg line missing"; exit 1; }
+          echo "AK3 dtb.img delivery mechanism OK (scaffold prefers zip-root dtb.img, copies into split image pre-repack)"
+          cp kernel/out/arch/arm64/boot/Image.gz AnyKernel3/
+          cp kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb AnyKernel3/dtb.img
+          # Delivery proof on the packaged artifact itself: decompile
+          # the exact dtb.img that will be zipped.
+          kernel/out/scripts/dtc/dtc -I dtb -O dts -o dtb.img-decompiled.dts AnyKernel3/dtb.img
+          grep -q 'ramoops@60000000' dtb.img-decompiled.dts || { echo "ERROR: packaged dtb.img has no ramoops node (delivery proof failed)"; exit 1; }
+          grep -q 'reg = <0x00 0x60000000 0x00 0x100000>' dtb.img-decompiled.dts || { echo "ERROR: packaged dtb.img ramoops reg mismatch"; exit 1; }
+          grep -q '__symbols__' dtb.img-decompiled.dts || { echo "ERROR: packaged dtb.img has no __symbols__"; exit 1; }
+          cmp kernel/out/arch/arm64/boot/dts/mediatek/mt6833.dtb AnyKernel3/dtb.img || { echo "ERROR: packaged dtb.img differs from built mt6833.dtb"; exit 1; }
+          sha256sum AnyKernel3/dtb.img | tee dtb.img.sha256
+          ls -lh AnyKernel3/dtb.img
+          echo "Stage 8 packaged dtb.img gates OK (ramoops node in packaged dtb, byte-identical to built mt6833.dtb)"
+          (cd AnyKernel3 && zip -r9 "../$ZIP_NAME" . -x '*.git*' README.md '*placeholder')
+          unzip -l "$ZIP_NAME"
+          unzip -l "$ZIP_NAME" | grep -q ' dtb.img$' || { echo "ERROR: dtb.img missing from zip listing"; exit 1; }
+          unzip -l "$ZIP_NAME" | grep -q ' Image.gz$' || { echo "ERROR: Image.gz missing from zip listing"; exit 1; }
+          sha256sum "$ZIP_NAME" | tee "$ZIP_NAME.sha256"
+          ls -lh "$ZIP_NAME"
+
+      - name: 10. Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: |
+            ${{ env.ZIP_NAME }}
+            ${{ env.ZIP_NAME }}.sha256
+            AnyKernel3/dtb.img
+            dtb.img.sha256
+            dtb-decompiled.dts
+          if-no-files-found: error
+
+      - name: "11. Publish DEBUG pre-release (standing rule: every build hosted with full changes)"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          SHORT_SHA="$(git -C kernel rev-parse --short=7 HEAD)"
+          TAG="phoenix-debug-$(date -u +%Y%m%d)-${SHORT_SHA}-s8ramoops"
+          ZIP_SHA256="$(cut -d' ' -f1 "$ZIP_NAME.sha256")"
+          DTB_SHA256="$(cut -d' ' -f1 dtb.img.sha256)"
+          DTB_SIZE="$(stat -c%s AnyKernel3/dtb.img)"
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          cat > release-notes.md <<EOF
+          ## DEBUG BUILD — not yet phone-tested
+
+          Phoenix Stage 8 ramoops for camellia (Redmi Note 10 5G): a 1MB ramoops reserved-memory buffer at 0x60000000 so panic/oops logs, the kernel console and pmsg survive reboot in /sys/fs/pstore — port of the 6.6 Voice Stage 1 ramoops pick, stacked on the Stage 7 KSM+WQ build (ee87d45) with Stage 3 SukiSU, Stage 5 packs and Stage 6 NET preserved. This build also fixes DTB delivery: the zip now carries the built mt6833.dtb as dtb.img, which AnyKernel3 installs as the boot image DTB section (through Stage 7 the dtb never reached the phone). This is a debug build: it has passed CI build + VERIFY gates only. **Do not treat it as a release until the phone test below passes.** Fallback: back up the current boot image before flashing (checklist step 1) — restoring it reverts kernel and dtb together. The Stage 7 zip (pre-release phoenix-debug-20261210-ee87d45-s7ksm) restores the Stage 7 kernel but keeps the Stage 8 dtb, since AK3 retains the current boot dtb when a zip carries none.
+
+          - Zip: \`$ZIP_NAME\`
+          - SHA-256: \`$ZIP_SHA256\`
+          - DTB (dtb.img in zip): SHA-256 \`$DTB_SHA256\`, $DTB_SIZE bytes (built mt6833.dtb, decompiled and gated in CI: ramoops@60000000 + __symbols__)
+          - Kernel commit: \`$GITHUB_SHA\` (phoenix base: aLpHa-Git-69 flyme @ a61b2f5c + Stage 0 fixes + Stage 1 SUSFS + Stage 3 SukiSU + Stage 5 packs + Stage 6 NET + Stage 7 KSM/WQ + Stage 8 ramoops)
+          - Toolchain: ZyC Clang 22.0.0git-20250928 (LLVM=1, upstream build.sh recipe)
+          - Build run: $RUN_URL
+
+          ### Full list of changes in this build
+
+          Stage 8 ramoops (new in this build):
+          - ramoops DT node: ramoops@60000000 as the first child of reserved-memory in arch/arm64/boot/dts/mediatek/mt6833.dts — compatible "ramoops", reg 0x60000000 + 0x100000 (1MB), no-map, record-size 0x20000, console-size 0x20000, pmsg-size 0x20000, ftrace-size 0, ecc-size 16. Layout: 128K console + 128K pmsg + 6 dump records of 128K. First-child placement means memblock reserves it before any dynamic (size/alloc-ranges) carveout allocates. Address evidence: inside the memory node (0x40000000 + 0x3e605000), 512MB into DRAM (present on 4/6/8GB variants), below the 0x7e605000 framebuffer base; every other reserved-memory child in this tree is dynamic (no fixed reg), so no fixed-region overlap exists — CI gates all of this structurally. Same address/size the 6.6 Voice Stage 1 build ran live on camellia. ftrace-size is 0 because PSTORE_FTRACE depends on FUNCTION_TRACER (not enabled).
+          - No defconfig change: CONFIG_PSTORE=y, CONFIG_PSTORE_RAM=y, CONFIG_PSTORE_CONSOLE=y, CONFIG_PSTORE_PMSG=y were already in camellia_defconfig (lines 467-470) — the ramoops driver was compiled in but had no DT node to bind to. CI gates the PSTORE set in defconfig, resolved .config and built .config, and proves fs/pstore/ram.o built.
+          - DTB delivery fix (packaging): the zip now carries the built mt6833.dtb as dtb.img next to Image.gz. The pinned Addster09 AnyKernel3 scaffold (880c56ad) prefers a zip-root dtb.img over the boot image's own dtb and copies it into the split image before magiskboot repack (tools/ak3-core.sh lines 285-292, 320-322; CI gates both lines), so the new boot.img header-v2 DTB section is this build's mt6833.dtb. LK still merges the stock dtbo overlay (camellia panels/touch/camera/fingerprint) on top, as with the stock base DTB; CI gates __symbols__ in the dtb so overlay application keeps working. Image.gz-dtb (appended DTB) was rejected: it would take precedence over the bootloader-passed FDT and bypass LK's dtbo merge. CI delivery proof: the packaged dtb.img is decompiled with the built dtc and gated for ramoops@60000000 with the exact reg, byte-compared against the built mt6833.dtb, and required in the zip listing.
+          - Stage 5 fast-charge DT values become live with dtb delivery (intended): mt6360.dtsi ichg 2500000; mt6833.dts ac_charger_current/input 2500000, JEITA t4-t5 2000000, t3-t4/t2-t3 2500000, temp_t4_thres 45. These agree with the phone-proven driver clamps (2.5A step, 45C cap, 58C stop), which remain the primary enforcement — DT and driver now say the same thing. The charging spot-check below covers this.
+          - CI gates: PSTORE defconfig set, fs/pstore/ram.c of_match + property parsing, DT node strings, structural placement/overlap/memory-range proof, resolved-.config PSTORE proof (fail-fast), built-.config PSTORE proof + ram.o, built-dtb FDT magic + __symbols__ + dtc decompile gates (ramoops node, reg, sizes, ecc), AK3 scaffold delivery-mechanism gates, packaged dtb.img decompile + byte-identity + zip-listing gates, image string checks (console-ramoops, pmsg-ramoops), plus all Stage 7/6/3/5 preservation gates carried forward.
+
+          Unchanged from Stage 7 (ee87d45):
+          - KSM compiled in, runtime-off (ksm_run = KSM_RUN_STOP; A/B via /sys/kernel/mm/ksm/run); WQ_POWER_EFFICIENT_DEFAULT=y; CONFIG_JUMP_LABEL=y with jump_label deferred work on system_power_efficient_wq
+          - NET pack: BBR default (DEFAULT_TCP_CONG="bbr"), fq_codel default qdisc (DEFAULT_NET_SCH="fq_codel", fq also built in), IPSet full (IP_SET_MAX=65534, 16 set types), nftables families + expressions, netfilter core deps explicit, nft_socket.c backported-API port — all CI-gated in the built .config with tcp_bbr/sch_fq_codel/sch_fq/ip_set/nf_tables object checks
+          - Phoenix BPF-5.10 base + eBPF defconfig + 5.10.239 uname spoof for bpfloader/netbpfload/netd (Android 17 BPF gate recipe); SUSFS v2.3.0 with BPF-exempt sys.c spoof precedence
+          - SukiSU-Ultra @ 645ef986 (KSU 41150, manager com.sukisu.nova), phoenix compat + SUSFS wiring patches, single setresuid path (dispatcher hook only), KPM off
+          - Stage 5 packs preserved and CI-gated: RAM (zram lz4 + CRYPTO_ZSTD, VM tuning, BFQ default), Gaming (schedutil 500us big-cluster ramp, GED/FPSGO tuning, thermal +3C capped), fast-charge (driver-enforced 2.5A, 45C JEITA cap, 58C stop intact)
+          - No panel/screen driver changes; no -O3
+
+          ### Phone test (pending — this build is not phone-tested yet)
+
+          - [ ] Back up the current boot image first (TWRP boot backup or dd) — this build replaces the boot DTB section, and the backup is the only full revert (kernel + dtb). Verify zip SHA-256; flash; boots to Android
+          - [ ] DTB regression surface (new base dtb, stock dtbo merged by LK): display on at correct resolution, 60/90Hz switching, touch after wake, fingerprint, cameras, audio/mic, telephony, Wi-Fi/BT — any failure here points at the dtb swap: restore the boot backup and report
+          - [ ] Root regression: SukiSU Nova manager Working, root grant + su shell, module still active after reboot
+          - [ ] ramoops bound: dmesg shows the ramoops/persistent_ram probe for 0x60000000 (\`dmesg | grep -i ramoops\`); \`/sys/fs/pstore\` exists (root shell \`ls -la /sys/fs/pstore\`)
+          - [ ] Console persistence: reboot once normally, then \`ls /sys/fs/pstore\` shows console-ramoops-0 and \`cat /sys/fs/pstore/console-ramoops-0\` contains the previous boot's kernel log tail. (First boot after flashing may show an empty pstore — the region held ordinary RAM before; the record appears from the next boot onward)
+          - [ ] Panic record (optional, deliberate): root shell \`echo c > /proc/sysrq-trigger\` crashes the kernel; after the reboot, /sys/fs/pstore contains dmesg-ramoops-0 with the panic log. Skip if a deliberate crash is not acceptable on this install — the console test above already proves the buffer path
+          - [ ] Charging spot-check (Stage 5 DT values now live): charge from ~50%, rate and battery temp behave as on the phone-proven Stage 5 build (2.5A class, no excess heat; temp stays in the 45C-capped behaviour)
+          - [ ] KSM spot-check: \`cat /sys/kernel/mm/ksm/run\` = 0 at boot (Stage 7 preserved)
+          - [ ] NET spot-checks (Stage 6 preserved): \`sysctl net.ipv4.tcp_congestion_control\` = bbr; \`cat /proc/sys/net/core/default_qdisc\` = fq_codel; Wi-Fi + mobile data + hotspot sanity
+          - [ ] Banking/attestation apps still pass (root/SUSFS regression check)
+          - [ ] On failure: capture /sys/fs/pstore contents + dmesg, restore the backed-up boot image (full revert) or flash the Stage 7 zip (kernel-only revert, dtb stays), bisect ramoops node vs dtb delivery vs base
+
+          EOF
+          # This fork's Actions token can upload release assets but is
+          # refused release creation (403 "Resource not accessible by
+          # integration"), so the release is normally pre-created via the
+          # PAT helper and this step uploads to it. Try create first so
+          # the workflow still works standalone where creation is allowed.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG pre-created - uploading assets"
+            gh release upload "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          elif gh release create "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256" \
+              --repo "$GITHUB_REPOSITORY" \
+              --prerelease \
+              --title "Phoenix Stage 8 ramoops DEBUG build ${SHORT_SHA} — NOT phone-tested yet" \
+              --notes-file release-notes.md; then
+            echo "Created and published debug pre-release: $TAG"
+          else
+            echo "Release $TAG does not exist and creation was refused." >&2
+            echo "Pre-create it with the PAT helper (create-release), then re-run this job or upload the artifact manually." >&2
+            exit 1
+          fi
+          echo "Published debug pre-release: $TAG"
+          echo "### Debug pre-release: $TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 12. Upload build logs on failure (diagnosis survives the run)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage8-failure-logs
+          path: |
+            build.log
+            defconfig.log
+            headers_install.log
+            dtb-decompiled.dts
+            dtb.img-decompiled.dts
+          if-no-files-found: ignore
