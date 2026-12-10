@@ -15,8 +15,17 @@
 #include "mtk_cpufreq_config.h"
 
 /* FY */
+/* Phoenix Stage 16 CPU OC EXPERIMENT (debug, not phone-tested):
+ * FY top OPPs raised at STOCK max voltage, lower ladder steps
+ * unchanged, mirroring 6.6 OC-EXP v2 (8977cba24). LL (A55)
+ * 2000000 -> 2300000 @ CPU_DVFS_VOLT0_VPROC1_FY 100000 (1.0000V,
+ * unchanged); L (A76) 2203000 -> 2500000 @
+ * CPU_DVFS_VOLT0_VPROC2_FY 105000 (1.0500V, unchanged). No
+ * voltage anywhere in this file is raised. B20G/B24G segments
+ * and CCI are untouched. Fallback ladder on instability: step
+ * clocks down (A76 2.4/2.3, A55 2.2/2.1), never voltage up. */
 /* for DVFS OPP table L */
-#define CPU_DVFS_FREQ0_LL_FY		2000000         /* KHz */
+#define CPU_DVFS_FREQ0_LL_FY		2300000         /* KHz */
 #define CPU_DVFS_FREQ1_LL_FY		1916000         /* KHz */
 #define CPU_DVFS_FREQ2_LL_FY		1812000		/* KHz */
 #define CPU_DVFS_FREQ3_LL_FY		1750000		/* KHz */
@@ -34,7 +43,7 @@
 #define CPU_DVFS_FREQ15_LL_FY		500000		/* KHz */
 
 /* for DVFS OPP table B */
-#define CPU_DVFS_FREQ0_L_FY		2203000		/* KHz */
+#define CPU_DVFS_FREQ0_L_FY		2500000		/* KHz */
 #define CPU_DVFS_FREQ1_L_FY		2087000		/* KHz */
 #define CPU_DVFS_FREQ2_L_FY		1995000		/* KHz */
 #define CPU_DVFS_FREQ3_L_FY		1903000		/* KHz */

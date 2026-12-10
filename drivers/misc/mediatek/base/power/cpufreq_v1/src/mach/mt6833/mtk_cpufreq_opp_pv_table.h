@@ -20,7 +20,7 @@
 static unsigned int FY_6833Tbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	/* Freq, Vproc, post_div, clk_div */
 	/* LL */
-	{ 2000, 96, 1, 1 },
+	{ 2300, 96, 1, 1 }, /* Stage 16 OC exp: A55 top, Vproc 96 unchanged */
 	{ 1916, 92, 1, 1 },
 	{ 1812, 87, 1, 1 },
 	{ 1750, 84, 1, 1 },
@@ -38,7 +38,7 @@ static unsigned int FY_6833Tbl[NR_FREQ * NR_MT_CPU_DVFS][ARRAY_COL_SIZE] = {
 	{ 500, 40, 4, 1 },
 
 	/* L */
-	{ 2203, 104, 1, 1 },
+	{ 2500, 104, 1, 1 }, /* Stage 16 OC exp: A76 top, Vproc 104 unchanged */
 	{ 2087, 99, 1, 1 },
 	{ 1995, 95, 1, 1 },
 	{ 1903, 91, 1, 1 },
