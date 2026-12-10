@@ -256,6 +256,7 @@ jobs:
           grep -q 'nft_parse_register_store(ctx, tb\[NFTA_SOCKET_DREG\]' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket.c not using nft_parse_register_store"; exit 1; }
           ! grep -q 'nft_parse_register(tb' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket.c still calls removed nft_parse_register"; exit 1; }
           grep -q '#include <net/inet_timewait_sock.h>' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket.c missing inet_timewait_sock.h (nf_socket.h inline needs inet_twsk)"; exit 1; }
+          ! grep -q 'dreg:8' kernel/net/netfilter/nft_socket.c || { echo "ERROR: nft_socket dreg is a bit-field (nft_parse_register_store takes its address)"; exit 1; }
           echo "Stage 6 NET defconfig gates OK (88 symbols: BBR/fq_codel defaults, IPSet MAX 65534 + 16 types, nftables families + expressions, explicit netfilter deps)"
 
       - name: 5. Clone SukiSU-Ultra @ pin, apply compat + SUSFS wiring, link driver

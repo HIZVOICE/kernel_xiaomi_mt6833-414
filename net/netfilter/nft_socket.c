@@ -11,10 +11,8 @@
 #include <net/netfilter/nf_socket.h>
 
 struct nft_socket {
-	enum nft_socket_keys		key:8;
-	union {
-		enum nft_registers	dreg:8;
-	};
+	u8				key;
+	u8				dreg;
 };
 
 static void nft_socket_eval(const struct nft_expr *expr,
